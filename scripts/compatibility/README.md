@@ -39,11 +39,16 @@ missing executables. It does not probe providers, run model turns, read credenti
 Codex, touch a database, or prove all provider behavior. Signature/source compatibility alone
 does not prove behavioral compatibility. The surface snapshot is intentionally strict: edits
 within existing types (even compatible additions/reordering) need review; new types are allowed.
-The explicit additive-member allowlist currently contains only `Tool.withParameters`. Its exact
-new declaration/descriptor is filtered before comparison; all published members still compare
-exactly. Full candidate snapshots remain in `*-candidate-full.txt`. Controls prove that changed
-or removed existing members and unreviewed additions still fail. The named factory preserves
-source compatibility for existing `Tool.of(..., null, ...)` calls.
+The explicit additive-member allowlist contains `Tool.withParameters`, `Codex.Builder.apiKey()`
+and `deepSeek()`, `cli.driver.AgentTurnFailureKind.DELIVERY_UNCERTAIN`, and the stopped-subagent
+constants released in 0.169.0-3: `AgentEvent.Activity.STOPPED`, and `ActivityState.STOPPED` and
+`LifecyclePhase.AGENT_STOPPED` in `cli.driver.ProviderAgentEvent`. Their exact new
+declarations/descriptors, runtime fields and places in `values()` are filtered before comparison;
+all published members, and the order of every published constant, still compare exactly. The
+constants are binary compatible, but an exhaustive `switch` over those enums needs a new case when
+recompiled. Full candidate snapshots remain in `*-candidate-full.txt`. Controls prove that changed
+or removed existing members, reordered constants and unreviewed additions still fail. The named
+factory preserves source compatibility for existing `Tool.of(..., null, ...)` calls.
 
 The Codex pin exception permits only `Codex.VERSION` and its exact checksum resource to change
 to a reviewed pair in `CODEX_CHECKSUMS` in the checker. The version field keeps its declaration and descriptor;
@@ -120,7 +125,7 @@ python3 scripts/compatibility/test_checker.py
 ```
 
 These standard-library tests cover descriptor mismatches, missing relocation sentinels, unrelocated
-dependency entries, the exact reviewed additive-member boundary, and an added sealed subtype
+dependency entries, the exact reviewed additive members and enum order, and an added sealed subtype
 that `javap -protected -s -constants` cannot see. They also verify that Codex pin normalization
 accepts only an explicitly reviewed version and exact resource bytes, preserving all other
 declarations, descriptors and runtime constants.

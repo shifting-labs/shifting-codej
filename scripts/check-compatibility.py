@@ -57,8 +57,13 @@ def compare(output, name, before, after):
 
 
 TURN_FAILURE_KIND = "io.github.shiftinglabs.codej.cli.driver.AgentTurnFailureKind"
+# 0.169.0-3 reports a subagent stopped by its parent or the user as stopped, not failed.
+ACTIVITY = "io.github.shiftinglabs.codej.AgentEvent$Activity"
+ACTIVITY_STATE = "io.github.shiftinglabs.codej.cli.driver.ProviderAgentEvent$ActivityState"
+LIFECYCLE_PHASE = "io.github.shiftinglabs.codej.cli.driver.ProviderAgentEvent$LifecyclePhase"
 
-# Explicit additive members only. Keep every published descriptor, generic declaration and modifier exact.
+# Explicit additive members only: exact added text, or an exact (candidate, published) pair for a changed line.
+# Keep every published descriptor, generic declaration, modifier, runtime constant and enum constant order exact.
 ADDITIVE_API_MEMBERS = {
     "public-api": (
         "  public static <A> io.github.shiftinglabs.codej.Tool withParameters(java.lang.String, java.lang.String, "
@@ -69,23 +74,42 @@ ADDITIVE_API_MEMBERS = {
         "    descriptor: ()Lio/github/shiftinglabs/codej/Codex$Builder;\n\n",
         "  public io.github.shiftinglabs.codej.Codex$Builder deepSeek();\n"
         "    descriptor: ()Lio/github/shiftinglabs/codej/Codex$Builder;\n\n",
+        f"  public static final {ACTIVITY} STOPPED;\n"
+        f"    descriptor: L{ACTIVITY.replace('.', '/')};\n",
     ),
     "legacy-driver-spi": (
         f"  public static final {TURN_FAILURE_KIND} DELIVERY_UNCERTAIN;\n"
         f"    descriptor: L{TURN_FAILURE_KIND.replace('.', '/')};\n",
+        f"  public static final {ACTIVITY_STATE} STOPPED;\n"
+        f"    descriptor: L{ACTIVITY_STATE.replace('.', '/')};\n",
+        f"  public static final {LIFECYCLE_PHASE} AGENT_STOPPED;\n"
+        f"    descriptor: L{LIFECYCLE_PHASE.replace('.', '/')};\n",
     ),
-    "records-enums-runtime-constants": (f"{TURN_FAILURE_KIND}.DELIVERY_UNCERTAIN=DELIVERY_UNCERTAIN\n",),
+    "records-enums-runtime-constants": (
+        f"{TURN_FAILURE_KIND}.DELIVERY_UNCERTAIN=DELIVERY_UNCERTAIN\n",
+        (f"{TURN_FAILURE_KIND} enum [AUTHENTICATION_REQUIRED, DELIVERY_UNCERTAIN]\n",
+         f"{TURN_FAILURE_KIND} enum [AUTHENTICATION_REQUIRED]\n"),
+        f"{ACTIVITY}.STOPPED=STOPPED\n",
+        (f"{ACTIVITY} enum [STARTED, PROGRESS, COMPLETED, FAILED, STOPPED]\n",
+         f"{ACTIVITY} enum [STARTED, PROGRESS, COMPLETED, FAILED]\n"),
+        f"{ACTIVITY_STATE}.STOPPED=STOPPED\n",
+        (f"{ACTIVITY_STATE} enum [STARTED, PROGRESS, COMPLETED, FAILED, STOPPED]\n",
+         f"{ACTIVITY_STATE} enum [STARTED, PROGRESS, COMPLETED, FAILED]\n"),
+        f"{LIFECYCLE_PHASE}.AGENT_STOPPED=AGENT_STOPPED\n",
+        (f"{LIFECYCLE_PHASE} enum [SESSION_OPENED, TURN_STARTED, TURN_COMPLETED, RETRYING, RATE_LIMITED, INTERRUPTED, "
+         "AGENT_STARTED, AGENT_COMPLETED, AGENT_FAILED, AGENT_STOPPED, BACKFILL_STARTED, BACKFILL_COMPLETED]\n",
+         f"{LIFECYCLE_PHASE} enum [SESSION_OPENED, TURN_STARTED, TURN_COMPLETED, RETRYING, RATE_LIMITED, INTERRUPTED, "
+         "AGENT_STARTED, AGENT_COMPLETED, AGENT_FAILED, BACKFILL_STARTED, BACKFILL_COMPLETED]\n"),
+    ),
 }
 
 
 def published_surface(group, text):
     for member in ADDITIVE_API_MEMBERS.get(group, ()):
+        member, published = member if isinstance(member, tuple) else (member, "")
         if text.count(member) > 1:
             raise RuntimeError("Duplicate allowed additive member")
-        text = text.replace(member, "")
-    if group == "records-enums-runtime-constants":
-        text = text.replace(f"{TURN_FAILURE_KIND} enum [AUTHENTICATION_REQUIRED, DELIVERY_UNCERTAIN]\n",
-                            f"{TURN_FAILURE_KIND} enum [AUTHENTICATION_REQUIRED]\n")
+        text = text.replace(member, published)
     return text
 
 
