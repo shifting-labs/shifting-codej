@@ -43,6 +43,22 @@ class CheckerControls(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Duplicate allowed additive member"):
             CHECK.published_surface("public-api", addition + addition)
 
+    def test_only_reviewed_enum_constant_keeps_the_published_order(self):
+        activity = "io.github.shiftinglabs.codej.AgentEvent$Activity"
+        before = (f"{activity} enum [STARTED, PROGRESS, COMPLETED, FAILED]\n"
+                  f"{activity}.COMPLETED=COMPLETED\n{activity}.FAILED=FAILED\n")
+        after = before.replace("FAILED]", "FAILED, STOPPED]") + f"{activity}.STOPPED=STOPPED\n"
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder)
+            CHECK.compare(output, "allowed", before, CHECK.published_surface("records-enums-runtime-constants", after))
+            for incompatible in (after.replace("STOPPED]", "STOPPED, PAUSED]"),
+                                 after.replace("PROGRESS, COMPLETED", "COMPLETED, PROGRESS"),
+                                 after.replace("FAILED, STOPPED", "STOPPED, FAILED"),
+                                 after.replace(f"{activity}.FAILED=FAILED\n", "")):
+                with self.assertRaisesRegex(RuntimeError, "Compatibility mismatch"):
+                    CHECK.compare(output, "changed", before, CHECK.published_surface("records-enums-runtime-constants", incompatible))
+        self.assertEqual(after, CHECK.published_surface("public-api", after))
+
     def test_only_reviewed_codex_version_is_accepted(self):
         declaration = '  public static final java.lang.String VERSION = "0.164.0";\n'
         with patch.object(CHECK, "run", return_value=declaration):
