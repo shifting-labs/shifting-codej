@@ -14,6 +14,7 @@
 package io.github.shiftinglabs.codej.sdk.impl;
 
 import com.google.common.base.Throwables;
+import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.MoreExecutors;
 import io.github.shiftinglabs.codej.AgentEvent;
 import io.github.shiftinglabs.codej.AgentException;
@@ -30,7 +31,10 @@ import io.github.shiftinglabs.codej.cli.driver.AgentTurnResult;
 import io.github.shiftinglabs.codej.cli.driver.ProviderAgentEvent;
 import io.github.shiftinglabs.codej.cli.driver.RunningTurn;
 
+import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -45,7 +49,6 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 import static com.google.common.base.Preconditions.checkState;
-import static com.google.common.collect.ImmutableList.toImmutableList;
 import static java.util.Objects.requireNonNull;
 
 /**
@@ -60,6 +63,7 @@ final class DriverTurn
     private final Consumer<AgentEvent> listener;
     private final Executor queue;
     private final boolean steering;
+    private final Path sessionDirectory;
     private final Optional<Duration> timeLimit;
     private final Instant started = Instant.now();
     private final TurnEvents events;
@@ -72,8 +76,10 @@ final class DriverTurn
     private boolean interrupted;
     private boolean ended;
 
-    DriverTurn(Consumer<AgentEvent> listener, Executor callbacks, boolean steering, Optional<Duration> timeLimit, Function<BigDecimal, Optional<BigDecimal>> conversationCost)
+    DriverTurn(Consumer<AgentEvent> listener, Executor callbacks, boolean steering, Path sessionDirectory, Optional<Duration> timeLimit,
+            Function<BigDecimal, Optional<BigDecimal>> conversationCost)
     {
+        this.sessionDirectory = requireNonNull(sessionDirectory, "sessionDirectory is null");
         this.listener = requireNonNull(listener, "listener is null");
         this.events = new TurnEvents(conversationCost);
         this.queue = MoreExecutors.newSequentialExecutor(callbacks);
@@ -121,7 +127,7 @@ final class DriverTurn
             turn = running.orElseThrow();
         }
         try {
-            turn.steer(new AgentTurnInput(input.text(), attachments(input)));
+            turn.steer(new AgentTurnInput(input.text(), attachments(input, sessionDirectory)));
         }
         catch (AgentDeliveryUncertainException uncertain) {
             throw new DeliveryUncertainException(DriverSession.message(uncertain), uncertain);
@@ -262,11 +268,25 @@ final class DriverTurn
         return timeLimit.filter(limit -> Duration.between(started, Instant.now()).compareTo(limit) >= 0).isPresent();
     }
 
-    static List<AgentAttachment> attachments(Input input)
+    /**
+     * Copies of the input's files in the session's folder: the CLI drivers name only files there to their CLI. The copies keep their names,
+     * extension or none: Codex reads an image's format from its bytes. They go with the folder when the session closes.
+     */
+    static List<AgentAttachment> attachments(Input input, Path sessionDirectory)
     {
-        return input.attachments().stream()
-                .map(attachment -> new AgentAttachment(UUID.randomUUID().toString(), attachment.file().getFileName().toString(), attachment.mediaType(),
-                        attachment.file().toAbsolutePath()))
-                .collect(toImmutableList());
+        ImmutableList.Builder<AgentAttachment> copies = ImmutableList.builder();
+        for (Input.Attachment attachment : input.attachments()) {
+            String id = UUID.randomUUID().toString();
+            String name = attachment.file().getFileName().toString();
+            try {
+                Path copy = Files.createDirectories(sessionDirectory.resolve("attachments").resolve(id)).resolve(name);
+                Files.copy(attachment.file(), copy);
+                copies.add(new AgentAttachment(id, name, attachment.mediaType(), copy));
+            }
+            catch (IOException failure) {
+                throw new AgentException("Cannot read attachment " + attachment.file(), failure);
+            }
+        }
+        return copies.build();
     }
 }

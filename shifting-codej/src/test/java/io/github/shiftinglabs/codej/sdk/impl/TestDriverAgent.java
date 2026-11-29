@@ -38,6 +38,7 @@ import io.github.shiftinglabs.codej.Turn;
 import io.github.shiftinglabs.codej.TurnOptions;
 import io.github.shiftinglabs.codej.TurnResult;
 import io.github.shiftinglabs.codej.Usage;
+import io.github.shiftinglabs.codej.cli.driver.AgentAttachment;
 import io.github.shiftinglabs.codej.cli.driver.AgentDeliveryUncertainException;
 import io.github.shiftinglabs.codej.cli.driver.AgentLaneId;
 import io.github.shiftinglabs.codej.cli.driver.AgentPermissionScope;
@@ -65,6 +66,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -376,6 +378,31 @@ class TestDriverAgent
         assertThatThrownBy(() -> session.start(Input.text("three").withAttachment(checkout.resolve("a.pdf"), "application/pdf"), _ -> {}))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("application/pdf");
+    }
+
+    @Test
+    void anAttachmentFromElsewhereReachesTheDriverInsideTheSessionFolder()
+            throws Exception
+    {
+        // The CLI drivers name only files inside the session's folder to their CLI; the host keeps its file elsewhere.
+        Path image = Files.write(checkout.resolve("shot.png"), new byte[] {1, 2, 3});
+        Session session = agent.startSession(SessionOptions.in(checkout).build());
+        Turn turn = session.start(Input.text("look").withAttachment(image, "image/png"), _ -> {});
+        FakeDriver.FakeSession.FakeTurn running = running(driver.last());
+        turn.steer(Input.text("and this").withAttachment(image, "image/png"));
+
+        Path runtime = driver.last().context.runtimeDirectory();
+        assertThat(ImmutableList.<AgentAttachment>builder().addAll(running.command.attachments()).addAll(running.steered.getFirst().attachments()).build())
+                .hasSize(2)
+                .allSatisfy(attachment -> {
+                    assertThat(attachment.name()).isEqualTo("shot.png");
+                    assertThat(attachment.path()).startsWith(runtime).hasBinaryContent(new byte[] {1, 2, 3});
+                });
+        running.complete("done");
+        turn.await();
+        session.close();
+        assertThat(runtime).doesNotExist();
+        assertThat(image).exists();
     }
 
     @Test
