@@ -173,7 +173,8 @@ final class DriverSession
             checkState(current.map(DriverTurn::done).orElse(true), "Another turn is running");
             // A resumed conversation keeps its provider id, so the cost it counts across resumes splits by it.
             String conversation = reference.providerValue();
-            turn = new DriverTurn(listener, agent.callbacks(), capabilities.steering(), turnOptions.timeLimit(), total -> agent.state().costs().turnCost(conversation, total));
+            turn = new DriverTurn(listener, agent.callbacks(), capabilities.steering(), directory, turnOptions.timeLimit(),
+                    total -> agent.state().costs().turnCost(conversation, total));
             current = Optional.of(turn);
         }
         // On the caller's thread, as the drivers' own start runs: a caller that holds a lock its approval handler needs is not stuck behind it.
@@ -187,7 +188,7 @@ final class DriverSession
             Optional<String> effort = turnOptions.effort().or(options::effort);
             Optional<String> model = withDefault(turnOptions.model().or(options::model), effort);
             AgentSession session = prepare(model, effort);
-            RunningTurn running = session.start(new AgentTurnCommand(id + "-" + turns.incrementAndGet(), input.text(), DriverTurn.attachments(input),
+            RunningTurn running = session.start(new AgentTurnCommand(id + "-" + turns.incrementAndGet(), input.text(), DriverTurn.attachments(input, directory),
                     turnOptions.timeLimit().orElse(Duration.ZERO), model, effort.filter(_ -> model.isPresent()), turnOptions.serviceTier()));
             turn.running(running);
             // Off the driver's thread: settling takes this session's lock, which a closing caller holds while the driver stops.

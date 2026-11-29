@@ -54,7 +54,8 @@ public record Input(String text, List<Attachment> attachments)
     }
 
     /**
-     * This input with one more file the agent can see.
+     * This input with one more file the agent can see. A session copies the file when it sends the input, so the agent sees it as it
+     * was then.
      *
      * @param file an absolute path to the file
      * @param mediaType its media type, one of the agent's {@link Capabilities#attachmentTypes()}
