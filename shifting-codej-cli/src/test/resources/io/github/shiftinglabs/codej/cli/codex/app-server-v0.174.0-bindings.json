@@ -1,11 +1,11 @@
 {
   "formatVersion": 1,
-  "codexVersion": "0.169.0",
+  "codexVersion": "0.174.0",
   "bundleSha256": {
-    "stable": "96ad5012f080b182a7ecfe2a0179ef04a8f9be80ff5e680f28afb37d9b4cf995",
-    "stableV2": "3532041bb3d56639a8e3fd41254daff6e3f0be67893d585c7ceb0f57b1bfc57d",
-    "experimental": "d2d0612646b0739dd264067ef944442a5485e44529c793bebf3985e9a9df6cfc",
-    "experimentalV2": "2e34d83c42ed8b8672d44255501c9198ff4000f48a59d23457620c5d05b53fcd"
+    "stable": "9a50f1440295bacab3456d16cf2e894ae9cf97fac92b428f96093cf1d4a67078",
+    "stableV2": "d60a49a16685d533adca034f43a5782668c1fc67f752fd774482dd5b838adea6",
+    "experimental": "8280dc2b906d1891a84f8b2f697a71562996e467f5147fed86ec7f810115a0ad",
+    "experimentalV2": "0f14c15d5839f7d65aae03bfc219302fc5ed29f67287ebf97271aaf9dc36e693"
   },
   "records": [
     {
@@ -3606,7 +3606,7 @@
       "javaType": "DynamicToolCallResponse",
       "mode": "encode",
       "sources": [
-        "all#DynamicToolCallResponse"
+        "all#DynamicToolCallContentItems"
       ],
       "components": [
         {

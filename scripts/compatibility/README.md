@@ -6,7 +6,7 @@ built with the existing `publish` profile. No additional Python or Maven depende
 
 ```sh
 python3 scripts/check-compatibility.py \
-  --candidate /absolute/path/to/shifting-codej-0.169.0-1-SNAPSHOT.jar \
+  --candidate /absolute/path/to/shifting-codej-0.174.0-1-SNAPSHOT.jar \
   --output /tmp/codej-compat-final
 ```
 
