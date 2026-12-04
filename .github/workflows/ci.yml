@@ -22,7 +22,7 @@ jobs:
         run: mvn -B verify
       - name: Build the published jar, its sources and Javadoc
         run: mvn -B -Ppublish package -DskipTests
-      - name: Check the published jar carries only its own packages and names no dependency
+      - name: Check the published jar carries only its own packages and names only Jackson and the optional Anthropic SDK
         run: |
           jar=$(ls shifting-codej/target/shifting-codej-*.jar | grep -v -e sources -e javadoc -e original-)
           outside=$(unzip -Z1 "$jar" | grep '\.class$' | grep -v '^io/github/shiftinglabs/codej/' || true)
@@ -30,13 +30,17 @@ jobs:
           python3 - shifting-codej/target/dependency-reduced-pom.xml <<'PY'
           import re, sys
           pom = open(sys.argv[1]).read()
-          leaked = [d for d in re.findall(r"<dependency>(.*?)</dependency>", pom, re.S) if "<scope>test</scope>" not in d]
-          sys.exit("The published POM names dependencies:\n" + "\n".join(leaked) if leaked else 0)
+          named = {(re.search(r"<artifactId>(.*?)</artifactId>", d).group(1), "<optional>true</optional>" in d)
+                   for d in re.findall(r"<dependency>(.*?)</dependency>", pom, re.S) if "<scope>test</scope>" not in d}
+          expected = {("jackson-databind", False), ("jackson-datatype-jdk8", False),
+                      ("jackson-datatype-jsr310", True), ("anthropic-java-core", True)}
+          sys.exit(f"The published POM names {sorted(named)}, expected {sorted(expected)}" if named != expected else 0)
           PY
       - name: Download Codex through the published jar, as a user's first build does
         run: |
           jar=$(ls shifting-codej/target/shifting-codej-*.jar | grep -v -e sources -e javadoc -e original-)
-          java --enable-native-access=ALL-UNNAMED -cp "$jar" scripts/CodexDownloadCheck.java "$RUNNER_TEMP/codex-state"
+          java --enable-native-access=ALL-UNNAMED -cp "$jar:$(cat shifting-codej/target/runtime-classpath.txt)" \
+            scripts/CodexDownloadCheck.java "$RUNNER_TEMP/codex-state"
 
   codex:
     runs-on: macos-latest

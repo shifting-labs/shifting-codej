@@ -42,22 +42,20 @@
             <artifactId>jackson-datatype-jdk8</artifactId>
         </dependency>
 
+        <!-- ClaudeApi only. Users who build it add the Anthropic SDK, which brings this module too. -->
         <dependency>
             <groupId>com.fasterxml.jackson.datatype</groupId>
             <artifactId>jackson-datatype-jsr310</artifactId>
             <version>${jackson.version}</version>
+            <optional>true</optional>
         </dependency>
 
+        <!-- ClaudeApi only; ApiConfig names the tested version when it is missing. -->
         <dependency>
             <groupId>com.anthropic</groupId>
             <artifactId>anthropic-java-core</artifactId>
             <version>${anthropic.version}</version>
-            <exclusions>
-                <exclusion>
-                    <groupId>com.google.errorprone</groupId>
-                    <artifactId>error_prone_annotations</artifactId>
-                </exclusion>
-            </exclusions>
+            <optional>true</optional>
         </dependency>
 
         <dependency>
@@ -81,6 +79,8 @@
                     <systemPropertyVariables>
                         <!-- TestVersion holds the version to the Codex release the SDK runs. -->
                         <codej.version>${project.version}</codej.version>
+                        <!-- ApiConfig names this release when ClaudeApi is built without the SDK. -->
+                        <anthropic.version>${anthropic.version}</anthropic.version>
                     </systemPropertyVariables>
                 </configuration>
             </plugin>
@@ -92,7 +92,8 @@
             <id>publish</id>
             <build>
                 <plugins>
-                    <!-- The published jar: the three modules' classes, with Guava and Jackson renamed inside it. -->
+                    <!-- The published jar: the three modules' classes, with Guava renamed inside it. Jackson and the
+                         optional Anthropic SDK are ordinary dependencies named in the published POM. -->
                     <plugin>
                         <groupId>org.apache.maven.plugins</groupId>
                         <artifactId>maven-shade-plugin</artifactId>
@@ -113,18 +114,6 @@
                                             <include>io.github.shifting-labs:shifting-codej-cli</include>
                                             <include>com.google.guava:guava</include>
                                             <include>com.google.guava:failureaccess</include>
-                                            <include>com.fasterxml.jackson.core:*</include>
-                                            <include>com.fasterxml.jackson.datatype:*</include>
-                                            <include>com.fasterxml.jackson.module:*</include>
-                                            <include>com.anthropic:*</include>
-                                            <include>org.jetbrains.kotlin:*</include>
-                                            <include>org.jetbrains:annotations</include>
-                                            <include>com.standardwebhooks:*</include>
-                                            <include>io.swagger.core.v3:*</include>
-                                            <include>io.opentelemetry:*</include>
-                                            <include>com.github.victools:*</include>
-                                            <include>com.fasterxml:classmate</include>
-                                            <include>org.slf4j:*</include>
                                         </includes>
                                     </artifactSet>
                                     <relocations>
@@ -132,58 +121,13 @@
                                             <pattern>com.google</pattern>
                                             <shadedPattern>io.github.shiftinglabs.codej.internal.google</shadedPattern>
                                         </relocation>
-                                        <relocation>
-                                            <pattern>com.fasterxml.jackson</pattern>
-                                            <shadedPattern>io.github.shiftinglabs.codej.internal.jackson</shadedPattern>
-                                        </relocation>
-                                        <relocation>
-                                            <pattern>com.anthropic</pattern>
-                                            <shadedPattern>io.github.shiftinglabs.codej.internal.anthropic</shadedPattern>
-                                        </relocation>
-                                        <relocation>
-                                            <pattern>kotlin</pattern>
-                                            <shadedPattern>io.github.shiftinglabs.codej.internal.kotlin</shadedPattern>
-                                        </relocation>
-                                        <relocation>
-                                            <pattern>org.jetbrains</pattern>
-                                            <shadedPattern>io.github.shiftinglabs.codej.internal.jetbrains</shadedPattern>
-                                        </relocation>
-                                        <!-- org.jetbrains:annotations also carries org.intellij.lang.annotations. -->
-                                        <relocation>
-                                            <pattern>org.intellij</pattern>
-                                            <shadedPattern>io.github.shiftinglabs.codej.internal.intellij</shadedPattern>
-                                        </relocation>
-                                        <relocation>
-                                            <pattern>io.opentelemetry</pattern>
-                                            <shadedPattern>io.github.shiftinglabs.codej.internal.opentelemetry</shadedPattern>
-                                        </relocation>
-                                        <relocation>
-                                            <pattern>io.swagger</pattern>
-                                            <shadedPattern>io.github.shiftinglabs.codej.internal.swagger</shadedPattern>
-                                        </relocation>
-                                        <relocation>
-                                            <pattern>com.standardwebhooks</pattern>
-                                            <shadedPattern>io.github.shiftinglabs.codej.internal.standardwebhooks</shadedPattern>
-                                        </relocation>
-                                        <relocation>
-                                            <pattern>com.github.victools</pattern>
-                                            <shadedPattern>io.github.shiftinglabs.codej.internal.victools</shadedPattern>
-                                        </relocation>
-                                        <relocation>
-                                            <pattern>com.fasterxml.classmate</pattern>
-                                            <shadedPattern>io.github.shiftinglabs.codej.internal.classmate</shadedPattern>
-                                        </relocation>
-                                        <relocation>
-                                            <pattern>org.slf4j</pattern>
-                                            <shadedPattern>io.github.shiftinglabs.codej.internal.slf4j</shadedPattern>
-                                        </relocation>
                                     </relocations>
                                     <filters>
                                         <filter>
                                             <artifact>*:*</artifact>
                                             <excludes>
                                                 <exclude>module-info.class</exclude>
-                                                <!-- Shade does not rename Jackson's per-Java-version copies; its renamed base classes serve every Java. -->
+                                                <!-- Guava's only per-Java-version entry is its module descriptor, which names the old package. -->
                                                 <exclude>META-INF/versions/**</exclude>
                                                 <exclude>module-info.java</exclude>
                                                 <exclude>META-INF/maven/**</exclude>
@@ -200,6 +144,27 @@
                                         <transformer implementation="org.apache.maven.plugins.shade.resource.ApacheNoticeResourceTransformer"/>
                                         <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer"/>
                                     </transformers>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <!-- The jars the published POM brings, the optional Anthropic SDK included, for the jar-level checks
+                         in CI and scripts/check-compatibility.py. -->
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-dependency-plugin</artifactId>
+                        <version>3.8.1</version>
+                        <executions>
+                            <execution>
+                                <id>runtime-classpath</id>
+                                <phase>package</phase>
+                                <goals>
+                                    <goal>build-classpath</goal>
+                                </goals>
+                                <configuration>
+                                    <includeScope>runtime</includeScope>
+                                    <excludeGroupIds>io.github.shifting-labs,com.google.guava</excludeGroupIds>
+                                    <outputFile>${project.build.directory}/runtime-classpath.txt</outputFile>
                                 </configuration>
                             </execution>
                         </executions>

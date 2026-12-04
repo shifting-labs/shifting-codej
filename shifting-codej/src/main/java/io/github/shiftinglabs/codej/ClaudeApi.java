@@ -36,6 +36,7 @@ import static java.util.Objects.requireNonNull;
 
 /**
  * Builds agents using Anthropic's Java SDK and the shared API session engine.
+ * The SDK is an optional dependency: add {@code com.anthropic:anthropic-java-core} at the version this release names.
  * Choose {@link Access#TOOLS_ONLY} for trusted host callbacks, or opt into {@link CodingTools} for contained coding sessions.
  * Conversation replay is private local state, so keep the profile folder to resume a {@link SessionRef}.
  *
@@ -333,6 +334,7 @@ public final class ClaudeApi
          * @return the agent; close it to stop its sessions and HTTP workers
          * @throws IllegalArgumentException for invalid settings
          * @throws NullPointerException when a model or API key source is missing
+         * @throws IllegalStateException when Anthropic's Java SDK is not on the classpath
          */
         public Agent build()
         {

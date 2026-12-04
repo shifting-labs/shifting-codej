@@ -102,17 +102,33 @@ class CheckerControls(unittest.TestCase):
                                   runtime.replace("0.164.0", "fixture").replace("Other.VERSION=1", "Other.VERSION=2"), "fixture"))
 
     def test_unshaded_or_missing_dependencies_are_rejected(self):
-        relocated = [CHECK.PREFIX + "internal/jackson/databind/ObjectMapper.class",
-                     CHECK.PREFIX + "internal/google/common/base/Preconditions.class"]
+        relocated = [CHECK.PREFIX + "internal/google/common/base/Preconditions.class"]
         CHECK.check_shading(relocated)
-        for sentinel in relocated:
-            with self.assertRaisesRegex(RuntimeError, "Missing relocated"):
-                CHECK.check_shading([n for n in relocated if n != sentinel])
+        with self.assertRaisesRegex(RuntimeError, "Missing relocated"):
+            CHECK.check_shading([])
         for prefix in ("", "META-INF/versions/25/"):
             for dependency in ("com/google/common/base/Preconditions.class", "com/fasterxml/jackson/databind/ObjectMapper.class",
                                "org/intellij/lang/annotations/Language.class", "Foreign.class"):
                 with self.assertRaisesRegex(RuntimeError, "Unrelocated dependency"):
                     CHECK.check_shading(relocated + [prefix + dependency])
+        for bundled in ("internal/jackson/databind/ObjectMapper.class", "internal/anthropic/client/AnthropicClient.class"):
+            with self.assertRaisesRegex(RuntimeError, "Bundled dependency classes other than Guava"):
+                CHECK.check_shading(relocated + [CHECK.PREFIX + bundled])
+
+    def test_dependency_listing_splits_required_jackson_from_the_optional_sdk(self):
+        with tempfile.TemporaryDirectory() as folder:
+            names = ["jackson-databind-2.19.4.jar", "jackson-annotations-2.19.4.jar", "jackson-core-2.19.4.jar",
+                     "jackson-datatype-jdk8-2.19.4.jar", "jackson-datatype-jsr310-2.19.4.jar", "anthropic-java-core-3.8.0.jar",
+                     "kotlin-stdlib-1.9.0.jar"]
+            listing = Path(folder) / "runtime-classpath.txt"
+            listing.write_text(os.pathsep.join(str(Path(folder) / name) for name in names))
+            required, full = CHECK.dependency_classpaths(Path("candidate.jar"), listing)
+            self.assertEqual(["candidate.jar", *names[:4]], [Path(p).name for p in required.split(os.pathsep)])
+            self.assertEqual(["candidate.jar", *names], [Path(p).name for p in full.split(os.pathsep)])
+            for missing in ("jackson-core-2.19.4.jar", "anthropic-java-core-3.8.0.jar"):
+                listing.write_text(os.pathsep.join(str(Path(folder) / name) for name in names if name != missing))
+                with self.assertRaises(RuntimeError):
+                    CHECK.dependency_classpaths(Path("candidate.jar"), listing)
 
     def test_added_sealed_subtype_is_rejected_even_with_identical_javap(self):
         baseline = Path.home() / ".m2/repository/io/github/shifting-labs/shifting-codej/0.164.0-1/shifting-codej-0.164.0-1.jar"
