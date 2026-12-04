@@ -229,6 +229,9 @@ The **Release** workflow (Actions → Release → Run workflow) takes a version,
 sets it, builds and tests, signs every file, and uploads the deployment to Maven Central. Nothing is
 published until a maintainer presses **Publish** on the Central Portal's Deployments page.
 
+Before a release, replace the "Next release" row in [docs/lanes.md](docs/lanes.md#versions-in-each-release)
+with the release's version and its Codex, Jackson and Anthropic SDK versions.
+
 It needs four repository secrets: `CENTRAL_TOKEN_USERNAME` and `CENTRAL_TOKEN_PASSWORD`, a Central
 Portal user token, and `GPG_PRIVATE_KEY` and `GPG_PASSPHRASE`, a signing key whose public half is on
 `keyserver.ubuntu.com`.
