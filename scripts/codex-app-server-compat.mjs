@@ -19,21 +19,21 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const contract = {
-  version: "0.169.0",
+  version: "0.174.0",
   schemaCommand:
     "codex app-server generate-json-schema --experimental --out <temporary-directory>",
   experimentalBundleSha256:
-    "d2d0612646b0739dd264067ef944442a5485e44529c793bebf3985e9a9df6cfc",
+    "8280dc2b906d1891a84f8b2f697a71562996e467f5147fed86ec7f810115a0ad",
   experimentalV2BundleSha256:
-    "2e34d83c42ed8b8672d44255501c9198ff4000f48a59d23457620c5d05b53fcd",
+    "0f14c15d5839f7d65aae03bfc219302fc5ed29f67287ebf97271aaf9dc36e693",
   stableBundleSha256:
-    "96ad5012f080b182a7ecfe2a0179ef04a8f9be80ff5e680f28afb37d9b4cf995",
+    "9a50f1440295bacab3456d16cf2e894ae9cf97fac92b428f96093cf1d4a67078",
   stableV2BundleSha256:
-    "3532041bb3d56639a8e3fd41254daff6e3f0be67893d585c7ceb0f57b1bfc57d",
+    "d60a49a16685d533adca034f43a5782668c1fc67f752fd774482dd5b838adea6",
 };
 
 const referenceBindingsPath = fileURLToPath(new URL(
-  "../shifting-codej-cli/src/test/resources/io/github/shiftinglabs/codej/cli/codex/app-server-v0.169.0-bindings.json",
+  "../shifting-codej-cli/src/test/resources/io/github/shiftinglabs/codej/cli/codex/app-server-v0.174.0-bindings.json",
   import.meta.url,
 ));
 
@@ -613,8 +613,9 @@ const referenceRecordBindings = [
   recordBinding("CommandApprovalResponse", "encode", [
     schemaSource("all", "CommandExecutionRequestApprovalResponse"),
   ], [sampledComponent("decision")]),
+  // The reply may also carry structured content or an error message; the SDK sends content items only.
   recordBinding("DynamicToolCallResponse", "encode", [
-    schemaSource("all", "DynamicToolCallResponse"),
+    schemaSource("all", "DynamicToolCallContentItems"),
   ], [component("contentItems", "contentItems", [{ type: "inputText", text: "value" }]), component("success")]),
   recordBinding("DynamicToolTextContent", "encode", [
     schemaSource("v2", "DynamicToolCallOutputContentItem", "type", "inputText"),

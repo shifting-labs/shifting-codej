@@ -38,7 +38,7 @@ import static com.google.common.base.Preconditions.checkState;
 public final class Codex
 {
     /** The Codex release this library is built and tested against. */
-    public static final String VERSION = "0.169.0";
+    public static final String VERSION = "0.174.0";
 
     private Codex() {}
 

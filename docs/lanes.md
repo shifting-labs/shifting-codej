@@ -162,7 +162,7 @@ Each release adds a row.
 
 | shifting-codej | Codex | Jackson | Anthropic SDK |
 | --- | --- | --- | --- |
-| Next release | 0.169.0 | 2.19.4, ordinary dependency | 3.8.0, optional |
+| 0.174.0-1 | 0.174.0 | 2.19.4, ordinary dependency | 3.8.0, optional |
 | 0.169.0-1 to 0.169.0-5 | 0.169.0 | Inside the jar | Inside the jar |
 
 ## When something is missing
