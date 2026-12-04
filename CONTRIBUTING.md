@@ -14,9 +14,11 @@ This builds the three modules and runs their tests, Checkstyle and the license-h
 mvn -Ppublish package -DskipTests
 ```
 
-This builds what a release publishes, in `shifting-codej/target/`: the jar with Guava and Jackson
-renamed inside it, its sources and Javadoc, and `dependency-reduced-pom.xml`, which names no
-dependency.
+This builds what a release publishes, in `shifting-codej/target/`: the jar with Guava renamed
+inside it, its sources and Javadoc, and `dependency-reduced-pom.xml`, which names Jackson and,
+as optional, the Anthropic SDK that `ClaudeApi` needs. `runtime-classpath.txt` lists the jars
+those bring, for the jar-level checks. When `anthropic.version` changes, `ApiConfig.ANTHROPIC_SDK`
+and the README's Direct Claude API section change with it; `TestAnthropicModelClient` holds the first.
 
 ## Commits and pull requests
 
@@ -177,9 +179,10 @@ and the same serial JVM flags above. `mvn -Ppublish package -DskipTests` checks 
 Javadocs. Then run `scripts/check-compatibility.py --candidate <shaded-jar> --output <evidence-dir>`
 with the constrained `JAVA_TOOL_OPTIONS`: it also compiles `ClaudeApiConsumer.java` against the
 candidate and runs fake HTTP metadata, streaming, signed tool replay, key rotation and durable
-resume with only the JDK and jar. This catches SDK/Jackson/Kotlin relocation problems that a
-reactor test classpath hides. The SDK mapper uses its explicit Jackson creators and preserves
-missing versus null fields without Kotlin reflection; all provider dependencies remain relocated.
+resume with the JDK, the jar and the jars its POM brings. Fixtures that do not use `ClaudeApi` run
+without the Anthropic SDK, and `MissingAnthropicSdkConsumer` checks the error that names it. This
+catches packaging problems that a reactor test classpath hides. The SDK mapper uses its explicit
+Jackson creators and preserves missing versus null fields without Kotlin reflection.
 
 `TestDeepSeekModelClient` binds the same model-client contracts to the Chat Completions protocol.
 `TestDeepSeekApiConnector` inherits the same API connector base, and `TestDeepSeekApi` demonstrates

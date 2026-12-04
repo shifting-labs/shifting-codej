@@ -7,7 +7,7 @@ your own. Direct Anthropic and DeepSeek API sessions use the same API through `C
 
 OpenAI ships Codex SDKs for Python and TypeScript; this is one for Java, and it drives Claude Code
 the same way. CLI agents run on your machine, and the library owns every process they start.
-`ClaudeApi` uses the Anthropic Java SDK; `DeepSeekApi` uses Chat Completions over JDK HTTP.
+`ClaudeApi` uses the Anthropic Java SDK, which you add yourself; `DeepSeekApi` uses Chat Completions over JDK HTTP.
 Both use the shared API engine and keep conversation replay locally.
 
 > Draft. Not released yet.
@@ -35,7 +35,10 @@ Both use the shared API engine and keep conversation replay locally.
 </dependency>
 ```
 
-- The SDK has no dependencies of its own on your classpath.
+- Maven also brings Jackson 2.19 (`jackson-databind` and `jackson-datatype-jdk8`); if your build pins
+  Jackson, keep it at 2.19 or newer. Guava is renamed inside the jar, so it never meets yours.
+- `ClaudeApi` needs Anthropic's Java SDK, an optional dependency you add yourself: see
+  [Direct Claude API](#direct-claude-api). Nothing else loads it.
 - The SDK's version starts with the Codex release it runs: `0.169.0-1` runs Codex 0.169.0, and
   `0.169.0-2` contains Codej fixes on the same Codex. `Codex.VERSION` names it.
 - The first `Codex.builder().build()` downloads Codex into `~/Library/Caches/shifting-codej/codex/`
@@ -352,6 +355,17 @@ A saved conversation resumes with the same profile, checkout, access, and questi
 The private profile must be outside the checkout. Antigravity sessions do not support native web search.
 
 ## Direct Claude API
+
+Add Anthropic's Java SDK at the version this release is tested with; `build()` names it if it is missing.
+It brings Kotlin and a few other libraries onto your classpath.
+
+```xml
+<dependency>
+    <groupId>com.anthropic</groupId>
+    <artifactId>anthropic-java-core</artifactId>
+    <version>3.8.0</version>
+</dependency>
+```
 
 ```java
 try (Agent agent = ClaudeApi.builder()

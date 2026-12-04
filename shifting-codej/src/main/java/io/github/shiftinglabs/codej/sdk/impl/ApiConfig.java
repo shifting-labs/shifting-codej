@@ -49,7 +49,7 @@ public final class ApiConfig
     /** A direct inference API: its connector id, default endpoint, built-in context estimates and wire adapter. */
     public enum Provider
     {
-        CLAUDE("claude-api", "https://api.anthropic.com", BuiltinContextSizer.CLAUDE, AnthropicModelClient::new),
+        CLAUDE("claude-api", "https://api.anthropic.com", BuiltinContextSizer.CLAUDE, ApiConfig::claude),
         DEEPSEEK("deepseek-api", "https://api.deepseek.com", BuiltinContextSizer.DEEPSEEK, DeepSeekModelClient::new);
 
         private final String id;
@@ -69,6 +69,21 @@ public final class ApiConfig
         public String id() { return id; }
 
         ApiModelClient client(ApiConfig config) { return clients.apply(config); }
+    }
+
+    /** The Anthropic SDK release ClaudeApi is built and tested with; the published POM names it as an optional dependency. */
+    static final String ANTHROPIC_SDK = "com.anthropic:anthropic-java-core:3.8.0";
+
+    /** The SDK is optional, so look for it before loading the adapter, which links against it. */
+    private static ApiModelClient claude(ApiConfig config)
+    {
+        try {
+            Class.forName("com.anthropic.client.AnthropicClient", false, ApiConfig.class.getClassLoader());
+        }
+        catch (ClassNotFoundException missing) {
+            throw new IllegalStateException("ClaudeApi needs Anthropic's Java SDK on the classpath: add the dependency " + ANTHROPIC_SDK);
+        }
+        return new AnthropicModelClient(config);
     }
 
     final Provider provider;

@@ -145,12 +145,31 @@ def normalize_codex_version(group, text, version):
 
 
 def check_shading(names):
-    for sentinel in ("internal/jackson/databind/ObjectMapper.class", "internal/google/common/base/Preconditions.class"):
+    for sentinel in ("internal/google/common/base/Preconditions.class",):
         if PREFIX + sentinel not in names:
             raise RuntimeError(f"Missing relocated dependency class: {PREFIX + sentinel}")
     unrelocated = sorted(n for n in names if n.endswith(".class") and not n.startswith(PREFIX))
     if unrelocated:
         raise RuntimeError(f"Unrelocated dependency classes in candidate: {unrelocated[:5]}")
+    # Jackson and the Anthropic SDK are dependencies the published POM names; only Guava is carried inside.
+    bundled = sorted(n for n in names if n.startswith(PREFIX + "internal/") and n.endswith(".class")
+                     and not n.startswith(PREFIX + "internal/google/"))
+    if bundled:
+        raise RuntimeError(f"Bundled dependency classes other than Guava in candidate: {bundled[:5]}")
+
+
+# The jars every user gets from the published POM; the rest of the runtime classpath is Anthropic's optional SDK.
+REQUIRED_JARS = ("jackson-annotations-", "jackson-core-", "jackson-databind-", "jackson-datatype-jdk8-")
+
+
+def dependency_classpaths(candidate, listing):
+    jars = [Path(p) for p in listing.read_text().strip().split(os.pathsep) if p]
+    required = [jar for jar in jars if jar.name.startswith(REQUIRED_JARS)]
+    if sorted(jar.name.rsplit("-", 1)[0] + "-" for jar in required) != sorted(REQUIRED_JARS):
+        raise RuntimeError(f"{listing} does not list exactly one of each required Jackson jar")
+    if not any(jar.name.startswith("anthropic-java-core-") for jar in jars):
+        raise RuntimeError(f"{listing} does not list Anthropic's Java SDK")
+    return (os.pathsep.join(map(str, [candidate, *required])), os.pathsep.join(map(str, [candidate, *jars])))
 
 
 def verify(args, report):
@@ -158,9 +177,11 @@ def verify(args, report):
     output.mkdir(parents=True, exist_ok=True)
     report.update(baseline=str(baseline), candidate=str(candidate),
                   baseline_sha256=sha256(baseline), candidate_sha256=sha256(candidate))
+    listing = (args.dependencies or candidate.parent / "runtime-classpath.txt").resolve()
+    required_classpath, full_classpath = dependency_classpaths(candidate, listing)
     with zipfile.ZipFile(baseline) as old, zipfile.ZipFile(candidate) as new:
         check_shading(new.namelist())
-        report["passed"].append("relocated Jackson/Guava sentinels; all classes under the SDK package")
+        report["passed"].append("relocated Guava sentinel; no other bundled dependency; all classes under the SDK package")
         names = old.namelist()
         groups = {
             "public-api": sorted(n[:-6].replace("/", ".") for n in names
@@ -203,125 +224,131 @@ def verify(args, report):
         run([jdk_tool("javac"), "--release", "25", "-cp", str(baseline), "-d", str(classes), str(fixture)])
         bytecode = {str(p.relative_to(classes)): sha256(p) for p in classes.rglob("*.class")}
 
-        def consumer(jar, *arguments):
-            return run([jdk_tool("java"), "-cp", os.pathsep.join((str(classes), str(jar))),
+        def consumer(classpath, *arguments):
+            return run([jdk_tool("java"), "-cp", os.pathsep.join((str(classes), classpath)),
                         "LegacyConsumer", *arguments])
 
         inventory = sorted({name for group in groups.values() for name in group})
         runtime_group = "records-enums-runtime-constants"
-        runtime_surface = consumer(candidate, "surface", *inventory)
+        runtime_surface = consumer(required_classpath, "surface", *inventory)
         (output / f"{runtime_group}-candidate-full.txt").write_text(runtime_surface)
-        compare(output, runtime_group, consumer(baseline, "surface", *inventory),
+        compare(output, runtime_group, consumer(str(baseline), "surface", *inventory),
                 normalize_codex_version(runtime_group, published_surface(runtime_group, runtime_surface), new_codex))
         report["passed"].append("record components, enum order, sealed status/permitted subclasses, runtime constants")
-        for label, jar in (("baseline", baseline), ("candidate", candidate)):
+        for label, classpath in (("baseline", str(baseline)), ("candidate", required_classpath)):
             state = Path(folder) / label
             state.mkdir()
-            result = consumer(jar, "smoke", str(state),
+            result = consumer(classpath, "smoke", str(state),
                               BASE_VERSION if label == "baseline" else report["candidate_version"])
             (output / f"old-consumer-{label}.txt").write_text(result)
-            report["passed"].append(f"unchanged baseline-compiled consumer/legacy connector on {label}; JDK + jar only")
+            report["passed"].append(f"unchanged baseline-compiled consumer/legacy connector on {label}; JDK, jar and its required dependencies")
         if bytecode != {str(p.relative_to(classes)): sha256(p) for p in classes.rglob("*.class")}:
             raise RuntimeError("Old consumer bytecode changed during execution")
         report["old_consumer_class_sha256"] = bytecode
 
-        # Kotlin reflection metadata is not rewritten by Shade; exercise the real SDK after relocation.
+        # ClaudeApi runs on the Anthropic SDK the published POM names as optional; without it, building says what to add.
         with zipfile.ZipFile(candidate) as artifact:
             has_claude_api = PREFIX + "ClaudeApi.class" in artifact.namelist()
         if has_claude_api:
             direct_fixture = Path(__file__).parent / "compatibility" / "ClaudeApiConsumer.java"
-            run([jdk_tool("javac"), "--release", "25", "-cp", str(candidate), "-d", str(classes), str(direct_fixture)])
-            result = run([jdk_tool("java"), "-cp", os.pathsep.join((str(classes), str(candidate))),
+            run([jdk_tool("javac"), "--release", "25", "-cp", full_classpath, "-d", str(classes), str(direct_fixture)])
+            result = run([jdk_tool("java"), "-cp", os.pathsep.join((str(classes), full_classpath)),
                           "ClaudeApiConsumer", str(Path(folder) / "claude-api")])
             (output / "claude-api-consumer.txt").write_text(result)
-            report["passed"].append("ClaudeApi fake HTTP: shaded SDK, signed tool replay, durable resume and key rotation; JDK + jar only")
+            report["passed"].append("ClaudeApi fake HTTP: Anthropic SDK, signed tool replay, durable resume and key rotation; JDK, jar and its dependencies")
             if sys.platform == "darwin":
-                result = run([jdk_tool("java"), "-cp", os.pathsep.join((str(classes), str(candidate))),
+                result = run([jdk_tool("java"), "-cp", os.pathsep.join((str(classes), full_classpath)),
                               "ClaudeApiConsumer", str(Path(folder) / "coding-api"), "coding"])
                 (output / "coding-api-consumer.txt").write_text(result)
-                report["passed"].append("Coding tools: shaded record binding, file reads, native sandbox lifecycle and resume; JDK + jar only")
+                report["passed"].append("Coding tools: record binding, file reads, native sandbox lifecycle and resume; JDK, jar and its dependencies")
+            missing_fixture = Path(__file__).parent / "compatibility" / "MissingAnthropicSdkConsumer.java"
+            run([jdk_tool("javac"), "--release", "25", "-cp", required_classpath, "-d", str(classes), str(missing_fixture)])
+            result = run([jdk_tool("java"), "-cp", os.pathsep.join((str(classes), required_classpath)),
+                          "MissingAnthropicSdkConsumer", str(Path(folder) / "missing-sdk")])
+            (output / "missing-anthropic-sdk-consumer.txt").write_text(result)
+            report["passed"].append("ClaudeApi without the optional Anthropic SDK names the dependency to add; JDK, jar and Jackson")
 
         with zipfile.ZipFile(candidate) as artifact:
             has_deepseek_api = PREFIX + "DeepSeekApi.class" in artifact.namelist()
         if has_deepseek_api:
             direct_fixture = Path(__file__).parent / "compatibility" / "DeepSeekApiConsumer.java"
-            run([jdk_tool("javac"), "--release", "25", "-cp", str(candidate), "-d", str(classes), str(direct_fixture)])
-            result = run([jdk_tool("java"), "-cp", os.pathsep.join((str(classes), str(candidate))),
+            run([jdk_tool("javac"), "--release", "25", "-cp", required_classpath, "-d", str(classes), str(direct_fixture)])
+            result = run([jdk_tool("java"), "-cp", os.pathsep.join((str(classes), required_classpath)),
                           "DeepSeekApiConsumer", str(Path(folder) / "deepseek-api")])
             (output / "deepseek-api-consumer.txt").write_text(result)
-            report["passed"].append("DeepSeekApi fake HTTP: private reasoning, host tools, durable resume and key rotation; JDK + jar only")
+            report["passed"].append("DeepSeekApi fake HTTP: private reasoning, host tools, durable resume and key rotation; JDK, jar and Jackson, no Anthropic SDK")
 
         with zipfile.ZipFile(candidate) as artifact:
             has_tool_spi = PREFIX + "tool/ToolParameters.class" in artifact.namelist()
         if has_tool_spi:
             tool_fixture = Path(__file__).parent / "compatibility" / "ToolSpiConsumer.java"
-            run([jdk_tool("javac"), "--release", "25", "-cp", str(candidate), "-d", str(classes), str(tool_fixture)])
-            result = run([jdk_tool("java"), "-cp", os.pathsep.join((str(classes), str(candidate))), "ToolSpiConsumer"])
+            run([jdk_tool("javac"), "--release", "25", "-cp", required_classpath, "-d", str(classes), str(tool_fixture)])
+            result = run([jdk_tool("java"), "-cp", os.pathsep.join((str(classes), required_classpath)), "ToolSpiConsumer"])
             (output / "tool-spi-consumer.txt").write_text(result)
-            report["passed"].append("Tool SPI: interface-valued parameters, provider installation, typed results and verified shutdown; JDK + jar only")
+            report["passed"].append("Tool SPI: interface-valued parameters, provider installation, typed results and verified shutdown; JDK, jar and Jackson")
 
         with zipfile.ZipFile(candidate) as artifact:
             has_compaction = PREFIX + "cli/spi/context/ContextCompactor.class" in artifact.namelist()
         if has_compaction:
             context_fixture = Path(__file__).parent / "compatibility" / "ContextCompactionConsumer.java"
-            run([jdk_tool("javac"), "--release", "25", "-cp", str(candidate), "-d", str(classes), str(context_fixture)])
-            result = run([jdk_tool("java"), "-cp", os.pathsep.join((str(classes), str(candidate))),
+            run([jdk_tool("javac"), "--release", "25", "-cp", full_classpath, "-d", str(classes), str(context_fixture)])
+            result = run([jdk_tool("java"), "-cp", os.pathsep.join((str(classes), full_classpath)),
                           "ContextCompactionConsumer", str(Path(folder) / "context-api")])
             (output / "context-compaction-consumer.txt").write_text(result)
-            report["passed"].append("Context compaction: local Claude/DeepSeek replay rewrite, full audit history and durable resume; JDK + jar only")
+            report["passed"].append("Context compaction: local Claude/DeepSeek replay rewrite, full audit history and durable resume; JDK, jar and its dependencies")
 
         with zipfile.ZipFile(candidate) as artifact:
             has_summary = PREFIX + "cli/spi/context/ContextSummarizationPolicy.class" in artifact.namelist()
         if has_summary:
             summary_fixture = Path(__file__).parent / "compatibility" / "ContextSummarizationConsumer.java"
-            classpath = os.pathsep.join((str(classes), str(candidate)))
+            classpath = os.pathsep.join((str(classes), full_classpath))
             run([jdk_tool("javac"), "--release", "25", "-cp", classpath, "-d", str(classes), str(summary_fixture)])
             result = run([jdk_tool("java"), "-cp", classpath, "ContextSummarizationConsumer", str(Path(folder) / "summary-api")])
             (output / "context-summarization-consumer.txt").write_text(result)
-            report["passed"].append("LLM summarization: budgeted Claude/DeepSeek summary calls and durable replay; JDK + jar only")
+            report["passed"].append("LLM summarization: budgeted Claude/DeepSeek summary calls and durable replay; JDK, jar and its dependencies")
 
         with zipfile.ZipFile(candidate) as artifact:
             has_incremental = PREFIX + "cli/spi/model/ModelCompactionMemory.class" in artifact.namelist()
         if has_incremental:
             fixture = Path(__file__).parent / "compatibility" / "IncrementalSummaryConsumer.java"
-            classpath = os.pathsep.join((str(classes), str(candidate)))
+            classpath = os.pathsep.join((str(classes), full_classpath))
             run([jdk_tool("javac"), "--release", "25", "-cp", classpath, "-d", str(classes), str(fixture)])
             result = run([jdk_tool("java"), "-cp", classpath, "IncrementalSummaryConsumer", str(Path(folder) / "incremental-api")])
             (output / "incremental-summary-consumer.txt").write_text(result)
-            report["passed"].append("Incremental summaries: bounded Claude/DeepSeek chunks and durable memory; JDK + jar only")
+            report["passed"].append("Incremental summaries: bounded Claude/DeepSeek chunks and durable memory; JDK, jar and its dependencies")
 
         with zipfile.ZipFile(candidate) as artifact:
             has_retention = PREFIX + "cli/spi/retention/AuditRetentionPolicy.class" in artifact.namelist()
         if has_retention:
             fixture = Path(__file__).parent / "compatibility" / "AuditRetentionConsumer.java"
-            classpath = os.pathsep.join((str(classes), str(candidate)))
+            classpath = os.pathsep.join((str(classes), full_classpath))
             run([jdk_tool("javac"), "--release", "25", "-cp", classpath, "-d", str(classes), str(fixture)])
             fixture_root = Path(folder) / "retention-api"
             result = run([jdk_tool("java"), "-cp", classpath, "AuditRetentionConsumer", str(fixture_root)])
             (output / "audit-retention-consumer.txt").write_text(result)
             (output / "retained-checkpoint.json").write_bytes((fixture_root / "claude-retained-checkpoint.json").read_bytes())
-            report["passed"].append("Audit retention: Claude/DeepSeek pruned format-3 history and durable resume; JDK + jar only")
+            report["passed"].append("Audit retention: Claude/DeepSeek pruned format-3 history and durable resume; JDK, jar and its dependencies")
 
         with zipfile.ZipFile(candidate) as artifact:
             has_context_budget = PREFIX + "cli/spi/context/ContextBudget.class" in artifact.namelist()
         if has_context_budget:
             fixture = Path(__file__).parent / "compatibility" / "ContextBudgetConsumer.java"
-            classpath = os.pathsep.join((str(classes), str(candidate)))
+            classpath = os.pathsep.join((str(classes), full_classpath))
             run([jdk_tool("javac"), "--release", "25", "-cp", classpath, "-d", str(classes), str(fixture)])
             result = run([jdk_tool("java"), "-cp", classpath, "ContextBudgetConsumer", str(Path(folder) / "context-budget-api")])
             (output / "context-budget-consumer.txt").write_text(result)
-            report["passed"].append("Context budgets: provider sizing, output caps, pressured compaction and resume; JDK + jar only")
+            report["passed"].append("Context budgets: provider sizing, output caps, pressured compaction and resume; JDK, jar and its dependencies")
 
 
         with zipfile.ZipFile(candidate) as artifact:
             has_command_tools = PREFIX + "cli/api/tools/CommandToolProvider.class" in artifact.namelist()
         if has_command_tools:
             fixture = Path(__file__).parent / "compatibility" / "CommandToolsConsumer.java"
-            classpath = os.pathsep.join((str(classes), str(candidate)))
+            classpath = os.pathsep.join((str(classes), full_classpath))
             run([jdk_tool("javac"), "--release", "25", "-cp", classpath, "-d", str(classes), str(fixture)])
             result = run([jdk_tool("java"), "-cp", classpath, "CommandToolsConsumer", str(Path(folder) / "command-tools-api")])
             (output / "command-tools-consumer.txt").write_text(result)
-            report["passed"].append("Command tools: Java host backend, shared admission, typed output and both API facades; JDK + jar only")
+            report["passed"].append("Command tools: Java host backend, shared admission, typed output and both API facades; JDK, jar and its dependencies")
 
 
 def main():
@@ -329,6 +356,8 @@ def main():
     parser.add_argument("--baseline", type=Path, default=Path.home() / ".m2/repository/io/github/shifting-labs/shifting-codej/0.164.0-1/shifting-codej-0.164.0-1.jar")
     parser.add_argument("--candidate", type=Path, required=True, help="Fresh jar built with -Ppublish, not reactor classes")
     parser.add_argument("--output", type=Path, required=True, help="Evidence directory outside the source checkout")
+    parser.add_argument("--dependencies", type=Path,
+                        help="The runtime-classpath.txt the publish build writes; defaults to the one next to the candidate")
     args = parser.parse_args()
     report = {"passed": [], "limitations": [
         "A fixture proves only the behaviors it exercises, not all downstream behavior.",

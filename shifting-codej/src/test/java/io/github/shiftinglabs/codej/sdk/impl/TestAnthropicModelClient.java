@@ -101,6 +101,12 @@ class TestAnthropicModelClient
     protected ModelCall failedCall(ModelClient client) { return client.generate(request("Failure").build(), text -> {}); }
 
     @Test
+    void namesTheSdkReleaseItIsBuiltWith()
+    {
+        assertThat(ApiConfig.ANTHROPIC_SDK).isEqualTo("com.anthropic:anthropic-java-core:" + System.getProperty("anthropic.version"));
+    }
+
+    @Test
     void encodesTheSdkRequestAndRotatesKeysWithoutAmbientAuthentication()
             throws Exception
     {

@@ -11,6 +11,10 @@ python3 scripts/check-compatibility.py \
 ```
 
 Use `--baseline /absolute/path/to/published.jar` to override the default cached baseline.
+The candidate runs with the jars listed in the `runtime-classpath.txt` the publish build writes next
+to it (or `--dependencies <file>`): Jackson for every fixture, and Anthropic's optional SDK only
+for fixtures that use `ClaudeApi`. `MissingAnthropicSdkConsumer` builds `ClaudeApi` without the SDK
+and expects the error that names it.
 The checker does not run Maven, download anything, or install artifacts. It writes evidence only
 to `--output` and temporary fixture/state directories. Use an output directory outside the checkout.
 Run it with the same JDK used to build the candidate.
@@ -22,14 +26,15 @@ The check inventories classes from the **baseline**, so new SPI types are additi
   the legacy `cli.driver` package, and `ToolServer` exposed by the builders.
 - Record component names/order/types, enum values/order, sealed status and permitted subclass names,
   and public runtime constants.
-- Relocated Jackson/Guava sentinel classes, and absence of any class entries outside
-  `io/github/shiftinglabs/codej/` (including multi-release entries), matching the CI packaging gate.
+- A relocated Guava sentinel class, no other bundled dependency, and absence of any class entries
+  outside `io/github/shiftinglabs/codej/` (including multi-release entries), matching the CI packaging gate.
 - Exact reviewed bytes at `io/github/shiftinglabs/codej/sdk/impl/codex-checksums.properties`, relative
   resource lookup from `CodexBinary`, archive/file checksum forms, and the existing release-version
   convention using the runtime `Codex.VERSION` field rather than its inlined value.
 - A legacy driver/session/turn implementation and public builder calls compiled **once against
   the baseline only**, then executed with unchanged class bytes on the baseline and candidate in
-  separate JVMs. Runtime classpaths contain only those fixture classes and one shaded jar.
+  separate JVMs. Runtime classpaths contain only those fixture classes, one jar and, for the
+  candidate, the Jackson jars its POM requires.
 - Exact `provider:<numeric contract>:<native value>` text, including embedded colons and Unicode,
   and Bytequay-style numeric parsing. `TestSessionReferenceCompatibility` separately exercises
   the actual SDK encode/decode bridge, account lanes and malformed references.
