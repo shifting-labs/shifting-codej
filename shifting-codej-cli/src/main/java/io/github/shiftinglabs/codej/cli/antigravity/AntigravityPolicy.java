@@ -121,7 +121,8 @@ final class AntigravityPolicy
                 .put("PATH", overrides.getOrDefault("PATH", "/usr/bin:/bin"))
                 .put("LANG", overrides.getOrDefault("LANG", "en_US.UTF-8"))
                 .put("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
-                .put("GEMINI_FORCE_FILE_STORAGE", "true");
+                // The private HOME has no login keychain, so a Keychain write makes macOS offer to reset the user's own.
+                .put("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true");
         Optional<String> key = Optional.ofNullable(overrides.get("GEMINI_API_KEY"));
         key.ifPresent(value -> environment.put("GEMINI_API_KEY", value));
         CliSettings settings = new CliSettings("", "request-review", false, true, permissions, key.map(_ -> "gemini"));

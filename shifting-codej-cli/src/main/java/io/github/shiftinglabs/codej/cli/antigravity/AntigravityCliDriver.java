@@ -183,7 +183,7 @@ public final class AntigravityCliDriver
     {
         checked = readiness == Readiness.READY;
         Optional<String> login = readiness == Readiness.AUTHENTICATION_REQUIRED && apiKey.isEmpty()
-                ? Optional.of("env -u GEMINI_API_KEY HOME=" + quote(home.toString()) + " GEMINI_FORCE_FILE_STORAGE=true " + quote(executable) + " acp --login")
+                ? Optional.of("env -u GEMINI_API_KEY HOME=" + quote(home.toString()) + " AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true " + quote(executable) + " acp --login")
                 : Optional.empty();
         return new AgentProviderStatus(LANE, readiness, version, detail, capabilities(), login);
     }
