@@ -65,7 +65,7 @@ class TestAntigravity
             AgentStatus status = unsigned.status();
             assertThat(status.readiness()).as(status.detail()).isEqualTo(AgentStatus.Readiness.SIGN_IN_REQUIRED);
             assertThat(status.signInCommand()).hasValueSatisfying(command -> assertThat(command)
-                    .contains("HOME=", agy.toString(), "acp --login"));
+                    .contains("HOME=", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true", agy.toString(), "acp --login"));
         }
         String key = "invalid-fixture-key";
         try (Agent rejected = Antigravity.builder().executable(agy).configDir(profile).stateDirectory(state).apiKey(() -> key).build()) {

@@ -48,7 +48,7 @@ class TestAntigravityPolicy
         Map<String, String> env = AntigravityPolicy.environment(home, Map.of("GEMINI_API_KEY", "example-key", "HOME", "/ambient",
                 "GOOGLE_GEMINI_BASE_URL", "https://other.invalid", "GITHUB_TOKEN", "other-secret"));
         assertThat(env).containsEntry("HOME", home.toRealPath().toString()).containsEntry("GEMINI_API_KEY", "example-key")
-                .containsEntry("GEMINI_FORCE_FILE_STORAGE", "true").doesNotContainKeys("GOOGLE_GEMINI_BASE_URL", "GITHUB_TOKEN");
+                .containsEntry("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true").doesNotContainKeys("GOOGLE_GEMINI_BASE_URL", "GITHUB_TOKEN");
         assertThat(Files.getPosixFilePermissions(home)).isEqualTo(PosixFilePermissions.fromString("rwx------"));
         Path cli = home.resolve(".gemini/antigravity-cli");
         Path history = Files.writeString(cli.resolve("saved-conversation"), "keep");
