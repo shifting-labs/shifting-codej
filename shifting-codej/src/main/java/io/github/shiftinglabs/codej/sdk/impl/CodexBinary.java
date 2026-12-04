@@ -36,6 +36,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryIteratorException;
 import java.nio.file.DirectoryStream;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -253,11 +254,12 @@ final class CodexBinary
             throws IOException
     {
         Path used = target.resolve(USED);
-        if (Files.exists(used)) {
-            Files.setLastModifiedTime(used, FileTime.from(Instant.now()));
-        }
-        else {
+        // Two programs can prepare the same release at once; checking first would let both try to create it.
+        try {
             Files.createFile(used);
+        }
+        catch (FileAlreadyExistsException _) {
+            Files.setLastModifiedTime(used, FileTime.from(Instant.now()));
         }
     }
 
