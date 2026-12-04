@@ -39,6 +39,8 @@ Both use the shared API engine and keep conversation replay locally.
   Jackson, keep it at 2.19 or newer. Guava is renamed inside the jar, so it never meets yours.
 - `ClaudeApi` needs Anthropic's Java SDK, an optional dependency you add yourself: see
   [Direct Claude API](#direct-claude-api). Nothing else loads it.
+- [Dependencies and lanes](docs/lanes.md) lists what each lane needs installed, how it signs in,
+  and which Codex, Jackson and Anthropic SDK versions each release uses.
 - The SDK's version starts with the Codex release it runs: `0.169.0-1` runs Codex 0.169.0, and
   `0.169.0-2` contains Codej fixes on the same Codex. `Codex.VERSION` names it.
 - The first `Codex.builder().build()` downloads Codex into `~/Library/Caches/shifting-codej/codex/`
