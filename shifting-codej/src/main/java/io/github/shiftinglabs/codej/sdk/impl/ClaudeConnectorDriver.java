@@ -15,6 +15,9 @@ package io.github.shiftinglabs.codej.sdk.impl;
 
 import com.google.common.collect.ImmutableList;
 import io.github.shiftinglabs.codej.AgentException;
+import io.github.shiftinglabs.codej.McpServer;
+import io.github.shiftinglabs.codej.McpServerStatus;
+import io.github.shiftinglabs.codej.McpSignIn;
 import io.github.shiftinglabs.codej.cli.driver.AgentCapabilities;
 import io.github.shiftinglabs.codej.cli.driver.AgentDriver;
 import io.github.shiftinglabs.codej.cli.driver.AgentEventSink;
@@ -103,6 +106,24 @@ final class ClaudeConnectorDriver
     public ProviderQuotaSnapshot quota()
     {
         return driver.quota();
+    }
+
+    @Override
+    public List<McpServerStatus> mcpStatus(List<McpServer> servers)
+    {
+        return driver.mcpStatus(servers);
+    }
+
+    @Override
+    public McpSignIn mcpSignIn(McpServer server)
+    {
+        return driver.mcpSignIn(server);
+    }
+
+    @Override
+    public void mcpSignOut(McpServer server)
+    {
+        driver.mcpSignOut(server);
     }
 
     @Override

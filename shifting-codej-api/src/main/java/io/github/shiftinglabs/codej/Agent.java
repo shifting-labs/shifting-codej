@@ -81,6 +81,44 @@ public interface Agent
     Session resumeSession(SessionRef ref, SessionOptions options);
 
     /**
+     * Connects to each server the way a session would, without a session or any model request, and reports what the agent found.
+     * Claude CLI and Codex start a short helper process; an agent that cannot check a server reports {@link
+     * McpServerStatus.State#UNKNOWN}. Blocks for a few seconds.
+     *
+     * @param servers the servers, with distinct names
+     * @return one status per server, in order
+     * @throws AgentException when the agent is not ready or its helper process fails
+     */
+    default List<McpServerStatus> mcpStatus(List<McpServer> servers)
+    {
+        return servers.stream().map(server -> McpServerStatus.unknown(server.name())).toList();
+    }
+
+    /**
+     * Starts the agent's own browser sign-in to a server, kept in the agent's profile for its later sessions. Open {@link McpSignIn#url()}
+     * in the user's browser; the agent listens for the browser's return. Supported by Claude CLI and Codex.
+     *
+     * @param server the server, as sessions name it
+     * @return the sign-in in progress
+     * @throws AgentException when the agent cannot sign in to MCP servers, is not ready, or the server offers no browser sign-in
+     */
+    default McpSignIn mcpSignIn(McpServer server)
+    {
+        throw new AgentException("This agent cannot sign in to MCP servers");
+    }
+
+    /**
+     * Removes the agent's sign-in to a server from its profile. Supported by Claude CLI and Codex.
+     *
+     * @param server the server, as sessions name it
+     * @throws AgentException when the agent cannot sign out of MCP servers or its helper process fails
+     */
+    default void mcpSignOut(McpServer server)
+    {
+        throw new AgentException("This agent cannot sign out of MCP servers");
+    }
+
+    /**
      * The working directories of sessions whose CLI process could not be shown to have stopped: ones an earlier run of this program
      * left behind, and ones of this run whose stop failed. Such a process may still change files there, so keep other work out of them.
      *

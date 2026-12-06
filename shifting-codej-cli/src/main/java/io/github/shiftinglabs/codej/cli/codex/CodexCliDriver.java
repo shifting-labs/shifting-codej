@@ -24,6 +24,8 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Maps;
 import com.google.common.hash.Hashing;
 import io.github.shiftinglabs.codej.McpServer;
+import io.github.shiftinglabs.codej.McpServerStatus;
+import io.github.shiftinglabs.codej.McpSignIn;
 import io.github.shiftinglabs.codej.cli.Log;
 import io.github.shiftinglabs.codej.cli.ProviderInstructions;
 import io.github.shiftinglabs.codej.cli.driver.AgentApprovalHandler;
@@ -43,6 +45,7 @@ import io.github.shiftinglabs.codej.cli.driver.AgentTurnCommand;
 import io.github.shiftinglabs.codej.cli.driver.AgentTurnInput;
 import io.github.shiftinglabs.codej.cli.driver.AgentTurnResult;
 import io.github.shiftinglabs.codej.cli.driver.AgentUnavailableException;
+import io.github.shiftinglabs.codej.cli.driver.PolledMcpSignIn;
 import io.github.shiftinglabs.codej.cli.driver.ProviderAgentEvent;
 import io.github.shiftinglabs.codej.cli.driver.ProviderAgentEventSource;
 import io.github.shiftinglabs.codej.cli.driver.ProviderApprovalDecision;
@@ -165,6 +168,7 @@ public final class CodexCliDriver
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(30);
     /** Codex's question id for its approval of an MCP tool call, followed by the call's item id. */
     private static final String MCP_APPROVAL_QUESTION = "mcp_tool_call_approval_";
+    private static final Duration MCP_SIGN_IN_TIMEOUT = Duration.ofMinutes(10);
     private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(10);
     private static final Duration READINESS_REUSE = Duration.ofMinutes(10);
     private static final Duration DEFAULT_QUIESCENCE_TIMEOUT = Duration.ofMinutes(2);
@@ -483,6 +487,88 @@ public final class CodexCliDriver
     public AgentLaneId id()
     {
         return laneId;
+    }
+
+    @Override
+    public List<McpServerStatus> mcpStatus(List<McpServer> servers)
+    {
+        if (servers.isEmpty()) {
+            return ImmutableList.of();
+        }
+        try (CodexAppServerClient client = mcpClient(servers)) {
+            client.start();
+            return mcpStatus(client, servers);
+        }
+    }
+
+    @Override
+    public McpSignIn mcpSignIn(McpServer server)
+    {
+        checkArgument(server instanceof McpServer.Remote, "A local command has no browser sign-in: %s", server.name());
+        CodexAppServerClient client = mcpClient(ImmutableList.of(server));
+        try {
+            client.start();
+            JsonNode started = client.request("mcpServer/oauth/login", ImmutableMap.of("name", server.name()), JsonNode.class, REQUEST_TIMEOUT);
+            String url = started.path("authorizationUrl").asText("");
+            checkState(!url.isBlank(), "Codex offered no browser sign-in for %s", server.name());
+            // The app-server listens for the browser's return, so it stays up until the sign-in settles.
+            return new PolledMcpSignIn(URI.create(url), server.name(), () -> mcpStatus(client, ImmutableList.of(server)).getFirst(), MCP_SIGN_IN_TIMEOUT, client::close);
+        }
+        catch (RuntimeException failure) {
+            client.close();
+            throw failure;
+        }
+    }
+
+    @Override
+    public void mcpSignOut(McpServer server)
+    {
+        if (!(server instanceof McpServer.Remote remote)) {
+            return;
+        }
+        ProviderCli.Result result;
+        try {
+            result = run(executable, "mcp", "logout", "-c", "mcp_servers." + server.name() + ".url=" + CodexLaunchProfile.tomlString(remote.url().toString()),
+                    "-c", "mcp_oauth_credentials_store=\"file\"", server.name());
+        }
+        catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+            throw new AgentUnavailableException("Interrupted while Codex signed out of " + server.name());
+        }
+        // Codex exits with an error when there was no sign-in to remove, which leaves the same state.
+        if (result.exitCode() != 0 && !result.combinedOutput().contains("No OAuth credentials")) {
+            throw new AgentUnavailableException("Codex could not sign out of " + server.name() + ": " + result.combinedOutput().strip());
+        }
+    }
+
+    /** An app-server that declares the servers as a session would, for status and sign-in; it starts no thread. */
+    private CodexAppServerClient mcpClient(List<McpServer> servers)
+    {
+        return appServerClient(new ProcessOwner(ProcessOwner.Kind.CLI_PROBE, "codex-mcp"), codexHome, CodexLaunchProfile.ChildProfile.NONE, Optional.empty(),
+                SessionAccess.FULL, deepSeekSecret.flatMap(Supplier::get), ImmutableList.of(), false, false, false, false, Optional.empty(), launchEnvironment(),
+                servers).client();
+    }
+
+    private static List<McpServerStatus> mcpStatus(CodexAppServerClient client, List<McpServer> servers)
+    {
+        JsonNode reported = client.request("mcpServerStatus/list", ImmutableMap.of("limit", 100, "detail", "toolsAndAuthOnly"), JsonNode.class, REQUEST_TIMEOUT)
+                .path("data");
+        return servers.stream().map(server -> {
+            Optional<JsonNode> match = ImmutableList.copyOf(reported).stream().filter(entry -> entry.path("name").asText().equals(server.name())).findFirst();
+            if (match.isEmpty()) {
+                return new McpServerStatus(server.name(), McpServerStatus.State.FAILED, Optional.of("Codex did not load the server"), ImmutableList.<String>of());
+            }
+            JsonNode entry = match.orElseThrow();
+            Optional<String> error = Optional.of(entry.path("toolsError").asText("")).filter(text -> !text.isBlank() && !text.equals("null"));
+            if (entry.path("authStatus").asText().equals("notLoggedIn")) {
+                // Codex also reports the failed handshake; the state says what the user can do about it.
+                return new McpServerStatus(server.name(), McpServerStatus.State.SIGN_IN_NEEDED, Optional.empty(), ImmutableList.<String>of());
+            }
+            if (error.isPresent()) {
+                return new McpServerStatus(server.name(), McpServerStatus.State.FAILED, error, ImmutableList.<String>of());
+            }
+            return new McpServerStatus(server.name(), McpServerStatus.State.CONNECTED, Optional.empty(), ImmutableList.copyOf(entry.path("tools").fieldNames()));
+        }).collect(toImmutableList());
     }
 
     @Override

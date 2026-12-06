@@ -24,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static java.util.Objects.requireNonNull;
@@ -172,6 +173,9 @@ final class CodexLaunchProfile
             // A server's sign-in stays in this Codex home's own file, apart from every other Codex the user runs.
             arguments.add("-c", "mcp_oauth_credentials_store=\"file\"");
         }
+        // Codex has one sign-in port for every server; a server registered with a fixed redirect sets it.
+        options.mcpServers().stream().flatMap(server -> server instanceof McpServer.Remote remote ? remote.callbackPort().stream() : Stream.empty())
+                .findFirst().ifPresent(port -> arguments.add("-c", "mcp_oauth_callback_port=" + port));
         for (McpServer server : options.mcpServers()) {
             String key = "mcp_servers." + server.name();
             // Every call to its tools asks the host's approvals first.

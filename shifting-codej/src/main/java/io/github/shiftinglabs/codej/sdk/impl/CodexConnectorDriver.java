@@ -14,6 +14,9 @@
 package io.github.shiftinglabs.codej.sdk.impl;
 
 import com.google.common.collect.ImmutableList;
+import io.github.shiftinglabs.codej.McpServer;
+import io.github.shiftinglabs.codej.McpServerStatus;
+import io.github.shiftinglabs.codej.McpSignIn;
 import io.github.shiftinglabs.codej.cli.driver.AgentCapabilities;
 import io.github.shiftinglabs.codej.cli.driver.AgentDriver;
 import io.github.shiftinglabs.codej.cli.driver.AgentEventSink;
@@ -113,6 +116,30 @@ public final class CodexConnectorDriver
     public ProviderQuotaSnapshot quota()
     {
         return call(() -> unavailable.map(ProviderQuotaSnapshot::unavailable).orElseGet(delegate::quota));
+    }
+
+    @Override
+    public List<McpServerStatus> mcpStatus(List<McpServer> servers)
+    {
+        requireAvailable();
+        return call(() -> delegate.mcpStatus(servers));
+    }
+
+    @Override
+    public McpSignIn mcpSignIn(McpServer server)
+    {
+        requireAvailable();
+        return call(() -> delegate.mcpSignIn(server));
+    }
+
+    @Override
+    public void mcpSignOut(McpServer server)
+    {
+        requireAvailable();
+        call(() -> {
+            delegate.mcpSignOut(server);
+            return null;
+        });
     }
 
     @Override
