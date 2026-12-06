@@ -240,12 +240,19 @@ Session session = claude.startSession(SessionOptions.in(checkout)
 
 The agent connects to these servers with its own MCP client, beside the `codej` server that carries
 your tools. A server that needs a browser sign-in is signed in by the agent, in its own profile:
-for Claude, `claude mcp login docs` with the same profile and an entry for `docs` that matches the
-session's. Calls to a server's tools are approved like the agent's other actions: Claude's
-permission mode decides them, and a call it passes on reaches your `ApprovalHandler` as an
-`Approval.ToolUse` such as `mcp__docs__search`. Header values and variables are written only to
-files only you can read. Claude CLI runs MCP servers; Codex, Antigravity and the direct API engine
-refuse a session that names any.
+
+- Claude: `claude mcp login docs`, with the same `CLAUDE_CONFIG_DIR` and an entry for `docs` that
+  matches the session's.
+- Codex: `codex mcp login docs` with the same `CODEX_HOME`, the session's server as
+  `-c mcp_servers.docs.url=...`, and `-c mcp_oauth_credentials_store="file"`. Each Codex home keeps
+  its sign-ins in its own file, apart from every other Codex on the machine.
+
+Calls to a server's tools are approved like the agent's other actions: Claude's permission mode and
+Codex's automatic reviewer decide them, and a call they pass on reaches your `ApprovalHandler` as an
+`Approval.ToolUse` such as `mcp__docs__search`. A Codex session that approves every command passes
+on every call. Header values and variables never reach a command line: Claude reads them from a file
+only you can read, and Codex from its own environment, which model commands do not inherit.
+Antigravity and the direct API engine refuse a session that names MCP servers.
 
 ## Let it ask questions
 

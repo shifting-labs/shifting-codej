@@ -17,6 +17,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import io.github.shiftinglabs.codej.McpServer;
 import io.github.shiftinglabs.codej.cli.mcp.ToolServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -161,6 +162,53 @@ class TestCodexLaunchProfile
         assertThat(arguments).contains("mcp_servers.my_app.tools={\"report\"={approval_mode=\"approve\"}}", "model_provider=\"my_app_gateway\"");
         assertThat(arguments).noneMatch(argument -> argument.contains("codej"));
         assertThat(CodexLaunchProfile.threadConfig(options, true)).containsEntry("model_provider", "my_app_gateway");
+    }
+
+    @Test
+    void declaresMcpServersWithTheirSecretsOnlyInTheEnvironment()
+    {
+        McpServer docs = new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp"), ImmutableMap.of("X-Api-Key", "header-secret"),
+                Optional.of("client"), Optional.of(5555));
+        McpServer catalog = new McpServer.Local("catalog", "/usr/local/bin/catalog", ImmutableList.of("--stdio"), ImmutableMap.of("CATALOG_TOKEN", "env-secret"));
+        CodexLaunchProfile.Options options = new CodexLaunchProfile.Options(CodexLaunchProfile.ChildProfile.NONE, false, ImmutableList.of(), false, true, false, false,
+                Optional.empty(), Optional.empty(), ToolServer.DEFAULT, false, ImmutableList.of(docs, catalog));
+
+        List<String> arguments = CodexLaunchProfile.arguments("codex", options, Optional.empty());
+
+        assertThat(arguments).containsSequence("-c", "mcp_oauth_credentials_store=\"file\"");
+        assertThat(arguments).contains(
+                "mcp_servers.docs.default_tools_approval_mode=\"prompt\"",
+                "mcp_servers.docs.url=\"https://mcp.example.com/mcp\"",
+                "mcp_servers.docs.env_http_headers={\"X-Api-Key\"=\"CODEJ_MCP_0_0\"}",
+                "mcp_servers.docs.oauth={client_id=\"client\"}",
+                "mcp_servers.catalog.default_tools_approval_mode=\"prompt\"",
+                "mcp_servers.catalog.command=\"/usr/local/bin/catalog\"",
+                "mcp_servers.catalog.args=[\"--stdio\"]",
+                "mcp_servers.catalog.env_vars=[\"CATALOG_TOKEN\"]");
+        assertThat(arguments).noneMatch(argument -> argument.contains("header-secret") || argument.contains("env-secret"));
+        assertThat(CodexLaunchProfile.mcpEnvironment(options.mcpServers()))
+                .containsExactlyEntriesOf(ImmutableMap.of("CODEJ_MCP_0_0", "header-secret", "CATALOG_TOKEN", "env-secret"));
+        assertThat(CodexLaunchProfile.threadConfig(options, false)).doesNotContainKey("mcp_servers");
+        assertThat(CodexLaunchProfile.threadConfig(new CodexLaunchProfile.Options(CodexLaunchProfile.ChildProfile.NONE, false, ImmutableList.of(), false, true, false, false,
+                Optional.empty()), false)).containsEntry("mcp_servers", ImmutableMap.of());
+        assertThat(CodexLaunchProfile.arguments("codex", new CodexLaunchProfile.Options(CodexLaunchProfile.ChildProfile.NONE, false, ImmutableList.of(), false, true, false,
+                false, Optional.empty()), Optional.empty())).noneMatch(argument -> argument.contains("mcp_oauth_credentials_store"));
+    }
+
+    @Test
+    void refusesMcpVariablesThatClashOrThatTheSdkReserves()
+    {
+        McpServer one = new McpServer.Local("one", "one", ImmutableList.of(), ImmutableMap.of("TOKEN", "a"));
+        McpServer two = new McpServer.Local("two", "two", ImmutableList.of(), ImmutableMap.of("TOKEN", "b"));
+        McpServer same = new McpServer.Local("same", "same", ImmutableList.of(), ImmutableMap.of("TOKEN", "a"));
+        McpServer reserved = new McpServer.Local("reserved", "reserved", ImmutableList.of(), ImmutableMap.of("CODEJ_TOOL_TOKEN", "a"));
+
+        assertThat(CodexLaunchProfile.mcpEnvironment(ImmutableList.of(one, same))).containsExactlyEntriesOf(ImmutableMap.of("TOKEN", "a"));
+        assertThatThrownBy(() -> CodexLaunchProfile.mcpEnvironment(ImmutableList.of(one, two))).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("TOKEN");
+        assertThatThrownBy(() -> CodexLaunchProfile.mcpEnvironment(ImmutableList.of(reserved))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new CodexLaunchProfile.Options(CodexLaunchProfile.ChildProfile.NONE, false, ImmutableList.of(), false, true, false, false,
+                Optional.empty(), Optional.empty(), ToolServer.DEFAULT, false, ImmutableList.of(new McpServer.Remote("codej", URI.create("https://mcp.example.com/mcp")))))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

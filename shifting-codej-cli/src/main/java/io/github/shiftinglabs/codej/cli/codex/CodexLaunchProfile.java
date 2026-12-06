@@ -15,10 +15,12 @@ package io.github.shiftinglabs.codej.cli.codex;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import io.github.shiftinglabs.codej.McpServer;
 import io.github.shiftinglabs.codej.cli.mcp.ToolServer;
 
 import java.net.URI;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -166,6 +168,32 @@ final class CodexLaunchProfile
             arguments.add("-c", "hooks.PreToolUse=[{matcher=\".*\",hooks=[{type=\"command\",command="
                     + tomlString(CodexReviewGate.command(codeQueries.orElseThrow().reviewGate().orElseThrow())) + ",timeout=5}]}]");
         }
+        if (!options.mcpServers().isEmpty()) {
+            // A server's sign-in stays in this Codex home's own file, apart from every other Codex the user runs.
+            arguments.add("-c", "mcp_oauth_credentials_store=\"file\"");
+        }
+        for (McpServer server : options.mcpServers()) {
+            String key = "mcp_servers." + server.name();
+            // Every call to its tools asks the host's approvals first.
+            arguments.add("-c", key + ".default_tools_approval_mode=\"prompt\"");
+            switch (server) {
+                case McpServer.Remote remote -> {
+                    arguments.add("-c", key + ".url=" + tomlString(remote.url().toString()));
+                    if (!remote.headers().isEmpty()) {
+                        arguments.add("-c", key + ".env_http_headers=" + remote.headers().keySet().stream()
+                                .map(header -> tomlString(header) + "=" + tomlString(headerVariable(options.mcpServers(), server, header)))
+                                .collect(joining(",", "{", "}")));
+                    }
+                    remote.clientId().ifPresent(id -> arguments.add("-c", key + ".oauth={client_id=" + tomlString(id) + "}"));
+                }
+                case McpServer.Local local -> {
+                    arguments.add("-c", key + ".command=" + tomlString(local.command()), "-c", key + ".args=" + quotedList(local.arguments()));
+                    if (!local.environment().isEmpty()) {
+                        arguments.add("-c", key + ".env_vars=" + quotedList(ImmutableList.copyOf(local.environment().keySet())));
+                    }
+                }
+            }
+        }
         // The broker admits only this task's authorized tools; Codex must not ask a second approval question for them.
         codeQueries.ifPresent(launch -> {
             arguments.add("-c", "mcp_servers." + options.toolServer().name() + ".url=" + tomlString(launch.endpoint().toString()));
@@ -219,7 +247,7 @@ final class CodexLaunchProfile
         else if (options.network()) {
             config.put("sandbox_workspace_write", ImmutableMap.of("network_access", true));
         }
-        if (!codeQueries) {
+        if (!codeQueries && options.mcpServers().isEmpty()) {
             config.put("mcp_servers", ImmutableMap.of());
         }
         config.put("agents", childProfile == ChildProfile.V1
@@ -282,6 +310,32 @@ final class CodexLaunchProfile
     }
 
     /** A TOML basic string: quotes, backslashes, and line breaks escaped, everything else literal. */
+    /**
+     * The app-server's variables that carry the declared servers' secrets: each header value under its own name, and each local
+     * command's variables under theirs. Model commands never see them: the shell environment keeps only {@code include_only}.
+     */
+    static Map<String, String> mcpEnvironment(List<McpServer> servers)
+    {
+        Map<String, String> environment = new LinkedHashMap<>();
+        for (McpServer server : servers) {
+            switch (server) {
+                case McpServer.Remote remote -> remote.headers().forEach((header, value) -> environment.put(headerVariable(servers, server, header), value));
+                case McpServer.Local local -> local.environment().forEach((variable, value) -> {
+                    checkArgument(!variable.startsWith("CODEJ_"), "MCP server %s sets a variable the SDK reserves: %s", local.name(), variable);
+                    String earlier = environment.putIfAbsent(variable, value);
+                    checkArgument(earlier == null || earlier.equals(value), "Two MCP servers set %s to different values", variable);
+                });
+            }
+        }
+        return ImmutableMap.copyOf(environment);
+    }
+
+    private static String headerVariable(List<McpServer> servers, McpServer server, String header)
+    {
+        McpServer.Remote remote = (McpServer.Remote) server;
+        return "CODEJ_MCP_" + servers.indexOf(server) + "_" + ImmutableList.copyOf(remote.headers().keySet()).indexOf(header);
+    }
+
     static String tomlString(String value)
     {
         return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t") + "\"";
@@ -318,7 +372,8 @@ final class CodexLaunchProfile
             Optional<DeepSeekProfile> deepSeek,
             Optional<String> gatewayUrl,
             ToolServer toolServer,
-            boolean apiKeyLogin)
+            boolean apiKeyLogin,
+            List<McpServer> mcpServers)
     {
         Options
         {
@@ -332,6 +387,15 @@ final class CodexLaunchProfile
             checkArgument(!network || !textOnly, "A text-only Codex profile has no network");
             checkArgument(!webSearch || !textOnly, "A text-only Codex profile has no web search");
             checkArgument(!readOnlySubagents || (!textOnly && !fixed), "A text-only or fixed Codex profile cannot gate read-only subagents");
+            mcpServers = ImmutableList.copyOf(mcpServers);
+            checkArgument(mcpServers.isEmpty() || !textOnly, "A text-only Codex profile has no MCP servers");
+            checkArgument(mcpServers.stream().noneMatch(server -> server.name().equals(toolServer.name())), "An MCP server is named like the tool server: %s", toolServer.name());
+        }
+
+        Options(ChildProfile childProfile, boolean textOnly, List<String> fixedWritableRoots, boolean network, boolean webSearch, boolean readOnlySubagents,
+                boolean asksUser, Optional<DeepSeekProfile> deepSeek, Optional<String> gatewayUrl, ToolServer toolServer, boolean apiKeyLogin)
+        {
+            this(childProfile, textOnly, fixedWritableRoots, network, webSearch, readOnlySubagents, asksUser, deepSeek, gatewayUrl, toolServer, apiKeyLogin, ImmutableList.of());
         }
 
         Options(ChildProfile childProfile, boolean textOnly, List<String> fixedWritableRoots, boolean network, boolean webSearch, boolean readOnlySubagents,

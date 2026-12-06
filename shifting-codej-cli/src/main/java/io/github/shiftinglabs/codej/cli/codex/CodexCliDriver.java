@@ -23,6 +23,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Maps;
 import com.google.common.hash.Hashing;
+import io.github.shiftinglabs.codej.McpServer;
 import io.github.shiftinglabs.codej.cli.Log;
 import io.github.shiftinglabs.codej.cli.ProviderInstructions;
 import io.github.shiftinglabs.codej.cli.driver.AgentApprovalHandler;
@@ -162,6 +163,8 @@ public final class CodexCliDriver
     private static final Pattern VERSION = Pattern.compile("([0-9]+\\.[0-9]+\\.[0-9]+)(-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?");
     private static final Version REVIEW_CHILD_GATE_MINIMUM_RELEASE = Version.parse("0.156.1");
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(30);
+    /** Codex's question id for its approval of an MCP tool call, followed by the call's item id. */
+    private static final String MCP_APPROVAL_QUESTION = "mcp_tool_call_approval_";
     private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(10);
     private static final Duration READINESS_REUSE = Duration.ofMinutes(10);
     private static final Duration DEFAULT_QUIESCENCE_TIMEOUT = Duration.ofMinutes(2);
@@ -397,7 +400,7 @@ public final class CodexCliDriver
     {
         return appServerClient(new ProcessOwner(ProcessOwner.Kind.APP_SERVER, ownerId), workingDirectory, childProfile, Optional.empty(), SessionAccess.FULL,
                 deepSeekSecret.flatMap(Supplier::get), ImmutableList.of(), false, false, false, false,
-                Optional.empty(), launchEnvironment()).client();
+                Optional.empty(), launchEnvironment(), ImmutableList.of()).client();
     }
 
     private ClientLaunch appServerClient(
@@ -413,14 +416,19 @@ public final class CodexCliDriver
             boolean readOnlySubagents,
             boolean asksUser,
             Optional<PermissionBroker.CodexRootTools> guardedReviewTools,
-            Map<String, String> sessionEnvironment)
+            Map<String, String> sessionEnvironment,
+            List<McpServer> mcpServers)
     {
         Optional<String> key = requireNonNull(savedKey, "savedKey is null");
         if (deepSeekSecret.isPresent() && (key.isEmpty() || key.orElseThrow().isBlank())) {
             throw new AgentUnavailableException("DeepSeek key removed or unavailable");
         }
         deepSeekCatalog.ifPresent(DeepSeekModelCatalog::prepare);
-        ImmutableMap.Builder<String, String> processEnvironment = ImmutableMap.<String, String>builder().putAll(sessionEnvironment);
+        Map<String, String> mcpEnvironment = CodexLaunchProfile.mcpEnvironment(mcpServers);
+        mcpEnvironment.keySet().stream().filter(sessionEnvironment::containsKey).findFirst().ifPresent(variable -> {
+            throw new AgentUnavailableException("An MCP server sets " + variable + ", which Codex itself runs with");
+        });
+        ImmutableMap.Builder<String, String> processEnvironment = ImmutableMap.<String, String>builder().putAll(sessionEnvironment).putAll(mcpEnvironment);
         if (deepSeekSecret.isEmpty()) {
             registration.ifPresent(value -> processEnvironment.put(CodexLaunchProfile.ManagedToolsLaunch.TOKEN_VARIABLE, value.token()));
         }
@@ -431,7 +439,8 @@ public final class CodexCliDriver
                 .orElseThrow(() -> new AgentUnavailableException("OpenAI API key removed or unavailable")));
         Map<String, String> launchEnvironment = processEnvironment.buildOrThrow();
         SecretRedactor baseRedactor = key.or(() -> gatewayToken).or(() -> openAiApiKey).map(redactor::withSecret).orElse(redactor);
-        SecretRedactor launchRedactor = registration.map(value -> baseRedactor.withSecret(value.token())).orElse(baseRedactor);
+        SecretRedactor withTools = registration.map(value -> baseRedactor.withSecret(value.token())).orElse(baseRedactor);
+        SecretRedactor launchRedactor = mcpEnvironment.values().stream().reduce(withTools, SecretRedactor::withSecret, (first, _) -> first);
         Optional<DeepSeekLoopback> loopback = key.map(value -> DeepSeekLoopback.start(value, permissions, registration, objectMapper));
         try {
             // Children see the MCP tools; read-only children are held to exactly those by the gate.
@@ -447,7 +456,7 @@ public final class CodexCliDriver
             // keep them to read the checkout at all, and is contained by its sandbox.
             CodexLaunchProfile.Options options = new CodexLaunchProfile.Options(
                     childProfile, shellOff(access), fixedWritableRoots, network, webSearch, readOnlySubagents, asksUser, deepSeek, gateway.map(CodexGateway::baseUrl),
-                    permissions.server(), openAiKey.isPresent());
+                    permissions.server(), openAiKey.isPresent(), mcpServers);
             return new ClientLaunch(new CodexAppServerClient(
                     supervisor,
                     new ProcessSpec(
@@ -681,7 +690,6 @@ public final class CodexCliDriver
     {
         requireNonNull(context, "context is null");
         requireNonNull(events, "events is null");
-        context.requireNoMcpServers("Codex");
         timing("codex.session.open.begin", context);
         if (context.sessionReference().stream().anyMatch(reference -> reference.contractVersion() == 2)) {
             throw new AgentUnavailableException("This Codex conversation has an outdated tool list. Start a new task to use live tool discovery");
@@ -749,7 +757,8 @@ public final class CodexCliDriver
                     // The same rule as Claude's: a task's turn may ask the user, and a read-only session that opts in.
                     context.asksUser(),
                     guardedReviewTools,
-                    launchEnvironment());
+                    launchEnvironment(),
+                    context.mcpServers());
             launch.client().timingTask(context.taskId());
             launch.client().timing("codex.session.launch_config.end");
         }
@@ -1153,7 +1162,7 @@ public final class CodexCliDriver
                     || !next.taskId().equals(context.taskId()) || !next.worktree().equals(context.worktree())
                     || !next.runtimeDirectory().equals(context.runtimeDirectory()) || !next.providerDirectory().equals(context.providerDirectory())
                     || !next.sessionReference().equals(Optional.of(reference)) || !next.scope().equals(context.scope())
-                    || next.asksUser() != context.asksUser()
+                    || next.asksUser() != context.asksUser() || !next.mcpServers().equals(context.mcpServers())
                     || !next.model().equals(context.model()) || !next.effort().equals(context.effort())
                     || !next.managedInstructions().equals(context.managedInstructions())
                     || !configurationIdentity.equals(configurationIdentity())) {
@@ -1459,6 +1468,11 @@ public final class CodexCliDriver
                         && started.params().item() instanceof CodexProtocol.FileChangeItem change) {
                     // A file-change approval names only its item, so the cherry-pick rule reads the paths announced here.
                     running.observeFileChange(change, context.worktree());
+                }
+                if (notification instanceof CodexProtocol.ItemStartedNotification started
+                        && started.params().item() instanceof CodexProtocol.McpToolCallItem call
+                        && context.mcpServers().stream().anyMatch(server -> server.name().equals(call.server()))) {
+                    running.observeMcpCall(call);
                 }
                 if (rootThread
                         && notification instanceof CodexProtocol.ItemCompletedNotification completed
@@ -2249,6 +2263,12 @@ public final class CodexCliDriver
          */
         private CompletionStage<?> askUser(CodexProtocol.UserInputRequest request, CodexRunningTurn expectedTurn)
         {
+            List<CodexProtocol.UserInputQuestion> pending = request.params().questions();
+            Optional<CodexProtocol.McpToolCallItem> mcpCall = pending.size() == 1 && pending.getFirst().id().startsWith(MCP_APPROVAL_QUESTION)
+                    ? expectedTurn.mcpCall(request.params().itemId()) : Optional.empty();
+            if (mcpCall.isPresent()) {
+                return approveMcpCall(request, pending.getFirst(), mcpCall.orElseThrow(), expectedTurn);
+            }
             List<CodexProtocol.UserInputQuestion> shown = request.params().questions().stream()
                     .filter(question -> !question.isSecret().orElse(false) && question.options().filter(options -> !options.isEmpty()).isPresent())
                     .collect(toImmutableList());
@@ -2273,6 +2293,33 @@ public final class CodexCliDriver
                     source(request, request.params().itemId()),
                     Instant.now());
             return ask(approvalRequest, request).thenApply(value -> userInputResponse(shown, value, expectedTurn));
+        }
+
+        /** Codex asks before a declared server's tool runs; the host decides it like any other tool use, and Codex hears Allow or Cancel. */
+        private CompletionStage<?> approveMcpCall(CodexProtocol.UserInputRequest request, CodexProtocol.UserInputQuestion question,
+                CodexProtocol.McpToolCallItem call, CodexRunningTurn expectedTurn)
+        {
+            String tool = "mcp__" + call.server() + "__" + call.tool();
+            ProviderApprovalRequest approvalRequest = new ProviderApprovalRequest(
+                    ProviderApprovalRequest.Kind.TOOL,
+                    "Allow Codex " + tool,
+                    sessionRedactor.redact(call.arguments().map(JsonNode::toString).orElse("{}")),
+                    ImmutableList.of(tool),
+                    ImmutableList.of(ALLOW_ONCE, DENY),
+                    Optional.empty(),
+                    false,
+                    source(request, request.params().itemId()),
+                    Instant.now());
+            return ask(approvalRequest, request).thenApply(decision -> {
+                synchronized (expectedTurn) {
+                    requireActive(expectedTurn);
+                    if (decision.timedOut()) {
+                        expire(expectedTurn, "Codex MCP approval timed out");
+                    }
+                    String answer = decision.decision() == ProviderApprovalDecision.Decision.ALLOW ? "Allow" : "Cancel";
+                    return new CodexProtocol.UserInputResponse(ImmutableMap.of(question.id(), new CodexProtocol.UserInputAnswer(ImmutableList.of(answer))));
+                }
+            });
         }
 
         private synchronized CodexProtocol.UserInputResponse userInputResponse(List<CodexProtocol.UserInputQuestion> shown, ProviderApprovalDecision decision,
@@ -2503,6 +2550,8 @@ public final class CodexCliDriver
         private volatile Optional<String> interruptionReason = Optional.empty();
         private volatile Optional<CodexProtocol.Turn> failedCompletion = Optional.empty();
         private final Map<String, List<Path>> fileChanges = new ConcurrentHashMap<>();
+        // Codex's approval question for an MCP call names only its item, so the tool and arguments are read when the item starts.
+        private final Map<String, CodexProtocol.McpToolCallItem> mcpCalls = new ConcurrentHashMap<>();
 
         private CodexRunningTurn(
                 CodexAppServerClient client,
@@ -2633,6 +2682,16 @@ public final class CodexCliDriver
             else if (!finalAnswerSeen && !text.isBlank()) {
                 finalResponse = Optional.of(text);
             }
+        }
+
+        private void observeMcpCall(CodexProtocol.McpToolCallItem call)
+        {
+            mcpCalls.put(call.id(), call);
+        }
+
+        private Optional<CodexProtocol.McpToolCallItem> mcpCall(String itemId)
+        {
+            return Optional.ofNullable(mcpCalls.get(itemId));
         }
 
         /** Every path a file change writes, move targets included; a path that cannot be read leaves the change unknown. */
