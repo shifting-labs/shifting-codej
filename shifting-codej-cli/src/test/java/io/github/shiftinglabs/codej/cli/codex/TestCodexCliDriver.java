@@ -21,6 +21,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.hash.Hashing;
+import io.github.shiftinglabs.codej.McpServer;
 import io.github.shiftinglabs.codej.Tool;
 import io.github.shiftinglabs.codej.cli.TaskScopes;
 import io.github.shiftinglabs.codej.cli.driver.AgentApprovalHandler;
@@ -1581,6 +1582,63 @@ class TestCodexCliDriver
     }
 
     @Test
+    void asksTheHostBeforeADeclaredMcpServerToolRunsAndAnswersAllowOrCancel()
+            throws IOException
+    {
+        CodexCliDriver driver = driver(supervisor);
+        List<ProviderApprovalRequest> approvals = new CopyOnWriteArrayList<>();
+        AgentSessionContext base = context(Optional.empty(), (request, timeout) -> {
+            approvals.add(request);
+            return CompletableFuture.completedFuture(request.source().providerItemId().equals(Optional.of("mcp-denied"))
+                    ? ProviderApprovalDecision.deny()
+                    : ProviderApprovalDecision.allow(Optional.empty()));
+        });
+        McpServer docs = new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp"), ImmutableMap.of("X-Api-Key", "header-secret"),
+                Optional.empty(), Optional.empty());
+        AgentSessionContext withServers = new AgentSessionContext(base.taskId(), base.worktree(), base.runtimeDirectory(), base.providerDirectory(), base.scope(),
+                base.sessionReference(), base.approvals(), base.model(), base.effort(), base.managedInstructions(), base.sessionTools(), base.asksUser(),
+                ImmutableList.of(docs));
+        // Codex reports the declared server in its effective configuration and its status list, as a real launch does.
+        supervisor.configBody = "{\"mcp_servers\":{\"docs\":{\"url\":\"https://mcp.example.com/mcp\",\"default_tools_approval_mode\":\"prompt\"}}}";
+        supervisor.mcpStatuses = "{\"data\":[{\"name\":\"docs\",\"pluginId\":null}],\"nextCursor\":null}";
+        AgentSession session = driver.open(withServers, event -> {});
+        session.start(command("mcp"));
+        AppServerProcess server = supervisor.server();
+        assertThat(supervisor.serverArgv.getLast()).contains("mcp_servers.docs.url=\"https://mcp.example.com/mcp\"",
+                "mcp_servers.docs.env_http_headers={\"X-Api-Key\"=\"CODEJ_MCP_0_0\"}", "mcp_oauth_credentials_store=\"file\"");
+        assertThat(supervisor.serverArgv.getLast()).noneMatch(argument -> argument.contains("header-secret"));
+        assertThat(supervisor.environments.getLast()).containsEntry("CODEJ_MCP_0_0", "header-secret");
+
+        for (String item : ImmutableList.of("mcp-allowed", "mcp-denied")) {
+            server.emit("""
+                    {"method":"item/started","params":{"item":{"type":"mcpToolCall","id":"%s","server":"docs","tool":"search","arguments":{"query":"release notes"},
+                    "status":"inProgress"},"threadId":"thread-1","turnId":"%s"}}
+                    """.formatted(item, server.activeTurn));
+        }
+        server.emit("""
+                {"id":130,"method":"item/tool/requestUserInput","params":{"threadId":"thread-1","turnId":"%s","itemId":"mcp-allowed","isBlocking":true,
+                "questions":[{"id":"mcp_tool_call_approval_mcp-allowed","header":"Approve app tool call?","question":"Allow the docs MCP server to run tool \\"search\\"?",
+                "isOther":false,"isSecret":false,"options":[{"label":"Allow","description":""},{"label":"Allow for this session","description":""},{"label":"Cancel","description":""}]}]}}
+                """.formatted(server.activeTurn));
+        server.emit("""
+                {"id":131,"method":"item/tool/requestUserInput","params":{"threadId":"thread-1","turnId":"%s","itemId":"mcp-denied","isBlocking":true,
+                "questions":[{"id":"mcp_tool_call_approval_mcp-denied","header":"Approve app tool call?","question":"Allow the docs MCP server to run tool \\"search\\"?",
+                "isOther":false,"isSecret":false,"options":[{"label":"Allow","description":""},{"label":"Cancel","description":""}]}]}}
+                """.formatted(server.activeTurn));
+        awaitCondition(() -> server.result(130) != null && server.result(131) != null);
+
+        assertThat(server.result(130).path("answers")).isEqualTo(objectMapper.readTree("{\"mcp_tool_call_approval_mcp-allowed\":{\"answers\":[\"Allow\"]}}"));
+        assertThat(server.result(131).path("answers")).isEqualTo(objectMapper.readTree("{\"mcp_tool_call_approval_mcp-denied\":{\"answers\":[\"Cancel\"]}}"));
+        assertThat(approvals).allSatisfy(request -> {
+            assertThat(request.kind()).isEqualTo(ProviderApprovalRequest.Kind.TOOL);
+            assertThat(request.requestedPermissions()).containsExactly("mcp__docs__search");
+            assertThat(request.detail()).contains("release notes");
+        });
+        assertThat(approvals).hasSize(2);
+        session.close();
+    }
+
+    @Test
     void checksFileWriteRootBeforeRequestingUserApproval()
             throws IOException
     {
@@ -2050,6 +2108,17 @@ class TestCodexCliDriver
                 .isInstanceOf(AgentUnavailableException.class)
                 .hasMessageContaining("thread inherited an MCP server");
         assertThat(inheritedThreadServer.server().threadRequests).hasSize(1);
+
+        // A declared server passes; one the session did not declare, beside it, still fails the launch.
+        AgentSessionContext base = context(Optional.empty(), new AtomicReference<>());
+        AgentSessionContext declaring = new AgentSessionContext(base.taskId(), base.worktree(), base.runtimeDirectory(), base.providerDirectory(), base.scope(),
+                base.sessionReference(), base.approvals(), base.model(), base.effort(), base.managedInstructions(), base.sessionTools(), base.asksUser(),
+                ImmutableList.of(new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp"))));
+        ScriptedProcessSupervisor ambientBesideDeclared = new ScriptedProcessSupervisor(objectMapper);
+        ambientBesideDeclared.configBody = "{\"mcp_servers\":{\"docs\":{\"url\":\"https://mcp.example.com/mcp\"},\"ambient\":{\"url\":\"https://ambient.example.com/mcp\"}}}";
+        assertThatThrownBy(() -> driver(ambientBesideDeclared).open(declaring, event -> {}))
+                .isInstanceOf(AgentUnavailableException.class)
+                .hasMessageContaining("did not declare");
     }
 
     @Test

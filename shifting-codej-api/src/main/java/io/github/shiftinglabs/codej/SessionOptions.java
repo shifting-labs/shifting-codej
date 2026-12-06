@@ -243,8 +243,8 @@ public record SessionOptions(
         }
 
         /**
-         * Connects the agent to one more MCP server, with its own client. Claude CLI runs them; other agents refuse a session that
-         * has any.
+         * Connects the agent to one more MCP server, with its own client. Claude CLI and Codex run them; other agents refuse a
+         * session that has any.
          *
          * @param server the server; its name must differ from the other servers'
          * @return this builder

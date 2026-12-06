@@ -17,6 +17,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import io.github.shiftinglabs.codej.McpServer;
 import io.github.shiftinglabs.codej.cli.driver.AgentUnavailableException;
 import io.github.shiftinglabs.codej.cli.mcp.ToolServer;
 
@@ -73,6 +74,7 @@ final class CodexIsolationGuard
     private final ToolServer toolServer;
     private final boolean apiKeyLogin;
     private final Optional<String> loginEmail;
+    private final List<McpServer> mcpServers;
     private boolean accountVerified;
 
     /** Checks the launch {@code options} described, the same value its process flags and thread config were built from. */
@@ -95,6 +97,7 @@ final class CodexIsolationGuard
         this.toolServer = options.toolServer();
         this.apiKeyLogin = options.apiKeyLogin();
         this.loginEmail = requireNonNull(loginEmail, "loginEmail is null");
+        this.mcpServers = options.mcpServers();
     }
 
     /**
@@ -395,10 +398,14 @@ final class CodexIsolationGuard
                 throw unavailable("mcpServerStatus/list omitted its data array");
             }
             for (JsonNode status : data) {
+                String name = status.path("name").asText("");
+                if (mcpServers.stream().anyMatch(server -> server.name().equals(name))) {
+                    continue;
+                }
                 if (codeQueriesEndpoint.isEmpty()) {
                     throw unavailable("thread inherited an MCP server");
                 }
-                if (++servers > 1 || !status.path("name").asText("").equals(toolServer.name())) {
+                if (++servers > 1 || !name.equals(toolServer.name())) {
                     throw unavailable("thread exposes an MCP server other than the host task endpoint");
                 }
             }
@@ -425,14 +432,24 @@ final class CodexIsolationGuard
     /** The effective MCP map holds nothing, or exactly the host's own task endpoint when this launch exposes the managed tools. */
     private void verifyOnlyTheManagedToolsServer(JsonNode servers)
     {
-        if (codeQueriesEndpoint.isEmpty()) {
-            if (!servers.isObject() || !servers.isEmpty()) {
-                throw unavailable("config/read exposes MCP servers on an isolated launch");
+        if (!servers.isObject() || servers.size() != mcpServers.size() + (codeQueriesEndpoint.isPresent() ? 1 : 0)) {
+            throw unavailable("config/read exposes MCP servers the session did not declare");
+        }
+        for (McpServer server : mcpServers) {
+            JsonNode declared = servers.path(server.name());
+            boolean matches = switch (server) {
+                case McpServer.Remote remote -> declared.path("url").asText("").equals(remote.url().toString());
+                case McpServer.Local local -> declared.path("command").asText("").equals(local.command());
+            };
+            if (!matches) {
+                throw unavailable("config/read does not expose the declared MCP server " + server.name());
             }
+        }
+        if (codeQueriesEndpoint.isEmpty()) {
             return;
         }
         String expected = codeQueriesEndpoint.orElseThrow().toString();
-        if (!servers.isObject() || servers.size() != 1 || !servers.path(toolServer.name()).path("url").asText("").equals(expected)) {
+        if (!servers.path(toolServer.name()).path("url").asText("").equals(expected)) {
             throw unavailable("config/read does not expose exactly the host task MCP endpoint");
         }
         requireTextValue(servers.path(toolServer.name()), "default_tools_approval_mode", "approve");
