@@ -108,18 +108,6 @@ public record AgentSessionContext(
                 managedInstructions, sessionTools, asksUser, mcpServers);
     }
 
-    /**
-     * Refuses this context when it names MCP servers, for a provider that cannot run them.
-     *
-     * @throws AgentUnavailableException when it names any
-     */
-    public void requireNoMcpServers(String provider)
-    {
-        if (!mcpServers.isEmpty()) {
-            throw new AgentUnavailableException(provider + " cannot connect to MCP servers");
-        }
-    }
-
     public AgentPermissionPolicy permissionPolicy()
     {
         return scope.policy();

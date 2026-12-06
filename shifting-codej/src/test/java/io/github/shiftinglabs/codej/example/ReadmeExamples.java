@@ -44,6 +44,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletionStage;
 
@@ -206,6 +207,17 @@ final class ReadmeExamples
             }
         }
         claude.mcpSignOut(docs);
+    }
+
+    static Session apiMcpServers(Agent api, Path workDir, String docsToken, ApprovalHandler approvals)
+    {
+        Session session = api.startSession(SessionOptions.in(workDir)
+                .access(Access.TOOLS_ONLY)
+                .mcpServer(new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp"),
+                        Map.of("Authorization", "Bearer " + docsToken), Optional.empty(), Optional.empty()))
+                .approvals(approvals)
+                .build());
+        return session;
     }
 
     interface Browser

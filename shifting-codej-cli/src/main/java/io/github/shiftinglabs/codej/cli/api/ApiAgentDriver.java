@@ -13,6 +13,8 @@
  */
 package io.github.shiftinglabs.codej.cli.api;
 
+import io.github.shiftinglabs.codej.McpServer;
+import io.github.shiftinglabs.codej.McpServerStatus;
 import io.github.shiftinglabs.codej.cli.driver.AgentCapabilities;
 import io.github.shiftinglabs.codej.cli.driver.AgentEventSink;
 import io.github.shiftinglabs.codej.cli.driver.AgentLaneId;
@@ -62,6 +64,9 @@ public final class ApiAgentDriver
 
     @Override
     public ProviderQuotaSnapshot quota() { return engine.quota(); }
+
+    @Override
+    public List<McpServerStatus> mcpStatus(List<McpServer> servers) { return engine.mcpStatus(servers); }
 
     @Override
     public void validate(AgentSessionContext context) { engine.validate(context); }

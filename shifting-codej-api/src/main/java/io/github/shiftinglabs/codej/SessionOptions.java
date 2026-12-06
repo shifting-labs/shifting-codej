@@ -243,8 +243,8 @@ public record SessionOptions(
         }
 
         /**
-         * Connects the agent to one more MCP server, with its own client. Claude CLI, Codex and Antigravity run them; the direct
-         * API engine refuses a session that has any.
+         * Connects the agent to one more MCP server, with its own client. Claude CLI, Codex, Antigravity and the direct API engine
+         * run them; the direct API engine refuses a server that signs in through a browser.
          *
          * @param server the server; its name must differ from the other servers'
          * @return this builder

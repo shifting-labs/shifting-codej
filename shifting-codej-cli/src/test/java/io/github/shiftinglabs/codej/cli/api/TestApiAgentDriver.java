@@ -13,7 +13,10 @@
  */
 package io.github.shiftinglabs.codej.cli.api;
 
+import com.sun.net.httpserver.HttpServer;
 import io.github.shiftinglabs.codej.CodingTools;
+import io.github.shiftinglabs.codej.McpServer;
+import io.github.shiftinglabs.codej.McpServerStatus;
 import io.github.shiftinglabs.codej.Tool;
 import io.github.shiftinglabs.codej.cli.api.tools.FakeCodingSupervisor;
 import io.github.shiftinglabs.codej.cli.driver.AgentApprovalHandler;
@@ -82,12 +85,14 @@ import io.github.shiftinglabs.codej.cli.spi.retention.AuditRetentionPolicy;
 import io.github.shiftinglabs.codej.cli.spi.tool.ToolCapability;
 import io.github.shiftinglabs.codej.cli.spi.tool.ToolExecutionBudget;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -3049,6 +3054,111 @@ class TestApiAgentDriver
             assertThat(supervisor.specs).isEmpty();
             assertThat(directory.resolve("profile")).doesNotExist();
         }
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void mcpToolsReachTheModelAndTheirServersStopWithTheSession()
+            throws Exception
+    {
+        Path servers = Files.createDirectories(directory.resolve("mcp"));
+        McpServer fake = FakeMcpServers.stdio(servers);
+        String failing = SessionMcpServers.toolName("fake", "Fail-Now");
+        FakeClient client = new FakeClient();
+        client.script.add((request, sink) -> {
+            assertThat(request.tools()).extracting(ModelRequest.ToolDefinition::name).containsExactly("fake__greet", "fake__hang", failing);
+            assertThat(request.tools().getFirst().inputSchema()).contains("minLength");
+            return completed(response("", "after-call", List.of(new ModelResponse.ToolCall("call-1", "fake__greet", "{\"who\":\"me\"}"),
+                    new ModelResponse.ToolCall("call-2", failing, "{}")), ModelResponse.StopReason.TOOL_CALLS));
+        });
+        client.script.add((request, sink) -> {
+            assertThat(((ModelInput.ToolResults) request.input()).results()).containsExactly(
+                    new ModelInput.ToolResult("call-1", "Hello from the fake server\n[image omitted]", false), new ModelInput.ToolResult("call-2", "It broke", true));
+            return answer(request, sink);
+        });
+        AgentSessionRef reference;
+        try (ApiAgentDriver driver = driver(client)) {
+            driver.validate(mcpContext(Optional.empty(), List.of(fake)));
+            assertThat(FakeMcpServers.pid(servers, "mcp.pid")).isEmpty();
+            try (AgentSession session = driver.open(mcpContext(Optional.empty(), List.of(fake)), event -> {})) {
+                reference = session.reference();
+                assertThat(finished(session.start(command("Greet me"))).state()).isEqualTo(AgentTurnResult.State.COMPLETED);
+            }
+        }
+        long first = FakeMcpServers.pid(servers, "mcp.pid").orElseThrow();
+        assertThat(FakeMcpServers.stops(first)).isTrue();
+        assertThat(FakeMcpServers.stops(FakeMcpServers.pid(servers, "mcp-child.pid").orElseThrow())).isTrue();
+
+        FakeClient resumed = new FakeClient();
+        resumed.script.add((request, sink) -> completed(toolResponse("fake__greet", "{\"who\":\"me\"}")));
+        resumed.script.add((request, sink) -> {
+            assertThat(((ModelInput.ToolResults) request.input()).results().getFirst().text()).startsWith("Hello from");
+            return answer(request, sink);
+        });
+        try (ApiAgentDriver driver = driver(resumed); AgentSession session = driver.open(mcpContext(Optional.of(reference), List.of(fake)), event -> {})) {
+            assertThat(FakeMcpServers.pid(servers, "mcp.pid").orElseThrow()).isNotEqualTo(first);
+            assertThat(finished(session.start(command("Again"))).state()).isEqualTo(AgentTurnResult.State.COMPLETED);
+        }
+        assertThat(FakeMcpServers.stops(FakeMcpServers.pid(servers, "mcp.pid").orElseThrow())).isTrue();
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void mcpServersThatNeedASignInAreRefusedAndStatusSaysWhatTheEngineCanUse()
+            throws Exception
+    {
+        McpServer fake = FakeMcpServers.stdio(Files.createDirectories(directory.resolve("mcp")));
+        McpServer browser = new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp"), Map.of(), Optional.of("client"), Optional.empty());
+        HttpServer server = FakeMcpServers.http("401", new CopyOnWriteArrayList<>());
+        McpServer locked = new McpServer.Remote("locked", FakeMcpServers.url(server));
+        try (ApiAgentDriver driver = driver(new FakeClient())) {
+            assertThatThrownBy(() -> driver.validate(mcpContext(Optional.empty(), List.of(fake, browser))))
+                    .isInstanceOf(AgentUnavailableException.class)
+                    .hasMessage("MCP server docs signs in through a browser, which the API engine cannot do; give it a token in a header or run it as a local command");
+            assertThatThrownBy(() -> driver.open(mcpContext(Optional.empty(), List.of(locked)), event -> {}))
+                    .isInstanceOf(AgentUnavailableException.class)
+                    .hasMessage("MCP server locked needs a sign-in, which the API engine cannot do; give it a token in a header");
+            List<McpServerStatus> statuses = driver.mcpStatus(List.of(fake, browser, locked, new McpServer.Local("absent", directory.resolve("missing").toString(), List.of())));
+            assertThat(statuses).extracting(McpServerStatus::state).containsExactly(McpServerStatus.State.CONNECTED, McpServerStatus.State.SIGN_IN_NEEDED,
+                    McpServerStatus.State.SIGN_IN_NEEDED, McpServerStatus.State.FAILED);
+            assertThat(statuses.getFirst().tools()).containsExactly("greet", "hang", "Fail-Now");
+            assertThat(statuses.getLast().detail().orElseThrow()).startsWith("MCP server absent could not start");
+        }
+        finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void cancellingATurnStopsItsMcpCallAndKeepsTheSession()
+            throws Exception
+    {
+        Path servers = Files.createDirectories(directory.resolve("mcp"));
+        McpServer fake = FakeMcpServers.stdio(servers);
+        FakeClient client = new FakeClient();
+        client.script.add((request, sink) -> completed(toolResponse("fake__hang", "{}")));
+        try (ApiAgentDriver driver = driver(client); AgentSession session = driver.open(mcpContext(Optional.empty(), List.of(fake)), event -> {})) {
+            RunningTurn turn = session.start(command("Wait"));
+            FakeMcpServers.await(servers.resolve("mcp.pid.hang"));
+            turn.cancel();
+            assertThat(finished(turn).state()).isEqualTo(AgentTurnResult.State.CANCELLED);
+            assertThat(session.resumable()).isTrue();
+        }
+        assertThat(FakeMcpServers.stops(FakeMcpServers.pid(servers, "mcp.pid").orElseThrow())).isTrue();
+    }
+
+    private AgentSessionContext mcpContext(Optional<AgentSessionRef> reference, List<McpServer> servers)
+    {
+        return new AgentSessionContext("task", directory, directory.resolve("runtime"), directory.resolve("runtime/provider"),
+                new AgentPermissionScope(AgentPermissionPolicy.AUTO, SessionAccess.TOOLS_ONLY, false), reference, allow(), Optional.empty(), Optional.empty(),
+                "Host instructions", List.of(), false, servers);
+    }
+
+    private static AgentTurnResult finished(RunningTurn turn)
+            throws Exception
+    {
+        return turn.completion().toCompletableFuture().get(60, TimeUnit.SECONDS);
     }
 
     private AgentSessionContext codingContext(SessionAccess access, AgentApprovalHandler approvals)

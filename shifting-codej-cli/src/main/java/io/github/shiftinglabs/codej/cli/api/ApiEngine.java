@@ -13,6 +13,8 @@
  */
 package io.github.shiftinglabs.codej.cli.api;
 
+import io.github.shiftinglabs.codej.McpServer;
+import io.github.shiftinglabs.codej.McpServerStatus;
 import io.github.shiftinglabs.codej.Tool;
 import io.github.shiftinglabs.codej.cli.api.tools.BuiltinTools;
 import io.github.shiftinglabs.codej.cli.driver.AgentCapabilities;
@@ -135,7 +137,10 @@ final class ApiEngine
     {
         requireOpen();
         requireNonNull(context, "context is null");
-        context.requireNoMcpServers("The API engine");
+        context.mcpServers().stream().filter(ApiEngine::signsInWithBrowser).findFirst().ifPresent(server -> {
+            throw new AgentUnavailableException("MCP server " + server.name() + " signs in through a browser, which the API engine cannot do; "
+                    + "give it a token in a header or run it as a local command");
+        });
         var scope = context.scope();
         boolean coding = coding(context);
         boolean workspace = coding || (!config.toolProviders.isEmpty() && (context.access() == SessionAccess.FULL || context.access() == SessionAccess.READ_ONLY));
@@ -159,13 +164,38 @@ final class ApiEngine
         if (coding && plan.families().stream().flatMap(family -> family.catalog().stream()).anyMatch(entry -> BuiltinTools.contains(entry.wire().name()))) {
             throw new AgentUnavailableException("Built-in tool names are reserved");
         }
-        options(context.model().orElse(config.model), context.effort(), Optional.empty(), plan.hasTools());
+        options(context.model().orElse(config.model), context.effort(), Optional.empty(), plan.hasTools() || !context.mcpServers().isEmpty());
         context.sessionReference().ifPresent(reference -> {
             if (!reference.laneId().equals(id()) || reference.contractVersion() != 1 || !canonicalId(reference.providerValue())) {
                 throw new AgentUnavailableException("API session reference belongs to another lane or version");
             }
         });
         return plan;
+    }
+
+    private static boolean signsInWithBrowser(McpServer server)
+    {
+        return server instanceof McpServer.Remote remote && (remote.clientId().isPresent() || remote.callbackPort().isPresent());
+    }
+
+    @Override
+    public List<McpServerStatus> mcpStatus(List<McpServer> servers)
+    {
+        requireOpen();
+        Path directory = Path.of("").toAbsolutePath();
+        return servers.stream().map(server -> {
+            if (signsInWithBrowser(server)) {
+                return new McpServerStatus(server.name(), McpServerStatus.State.SIGN_IN_NEEDED, Optional.of("The API engine cannot sign in through a browser"), List.of());
+            }
+            try (McpConnection connection = McpConnection.open(server, directory)) {
+                return new McpServerStatus(server.name(), McpServerStatus.State.CONNECTED, Optional.empty(),
+                        connection.tools().stream().map(McpConnection.McpTool::name).toList());
+            }
+            catch (McpConnection.Failure failure) {
+                return new McpServerStatus(server.name(), failure.signIn ? McpServerStatus.State.SIGN_IN_NEEDED : McpServerStatus.State.FAILED,
+                        Optional.of(failure.getMessage()), List.of());
+            }
+        }).toList();
     }
 
     boolean coding(AgentSessionContext context)
