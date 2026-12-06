@@ -22,6 +22,8 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.hash.Hashing;
 import io.github.shiftinglabs.codej.McpServer;
+import io.github.shiftinglabs.codej.McpServerStatus;
+import io.github.shiftinglabs.codej.McpSignIn;
 import io.github.shiftinglabs.codej.Tool;
 import io.github.shiftinglabs.codej.cli.TaskScopes;
 import io.github.shiftinglabs.codej.cli.driver.AgentApprovalHandler;
@@ -1636,6 +1638,40 @@ class TestCodexCliDriver
         });
         assertThat(approvals).hasSize(2);
         session.close();
+    }
+
+    @Test
+    void checksSignsInAndSignsOutOfMcpServersWithoutAThread()
+            throws Exception
+    {
+        McpServer docs = new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp"));
+        McpServer catalog = new McpServer.Local("catalog", "/usr/local/bin/catalog", ImmutableList.of(), ImmutableMap.of());
+        McpServer down = new McpServer.Remote("down", URI.create("https://down.example.com/mcp"));
+        supervisor.mcpStatuses = """
+                {"data":[{"name":"docs","authStatus":"notLoggedIn","tools":{},"toolsError":"handshake failed: 401"},
+                {"name":"catalog","authStatus":"unsupported","tools":{"lookup":{"name":"lookup"}},"toolsError":null},
+                {"name":"down","authStatus":"unsupported","tools":{},"toolsError":"connection refused"}],"nextCursor":null}""";
+        CodexCliDriver driver = driver(supervisor);
+
+        assertThat(driver.mcpStatus(ImmutableList.of(docs, catalog, down))).containsExactly(
+                new McpServerStatus("docs", McpServerStatus.State.SIGN_IN_NEEDED, Optional.empty(), ImmutableList.of()),
+                new McpServerStatus("catalog", McpServerStatus.State.CONNECTED, Optional.empty(), ImmutableList.of("lookup")),
+                new McpServerStatus("down", McpServerStatus.State.FAILED, Optional.of("connection refused"), ImmutableList.of()));
+        // The check declares the servers as a session would, and keeps sign-ins in the home's own file.
+        assertThat(supervisor.serverArgv.getLast()).contains("mcp_servers.docs.url=\"https://mcp.example.com/mcp\"", "mcp_oauth_credentials_store=\"file\"");
+        assertThat(supervisor.server().threadRequests).isEmpty();
+
+        try (McpSignIn signIn = driver.mcpSignIn(docs)) {
+            assertThat(signIn.url()).isEqualTo(URI.create("https://mcp.example.com/authorize?state=1"));
+            supervisor.mcpStatuses = "{\"data\":[{\"name\":\"docs\",\"authStatus\":\"oAuth\",\"tools\":{\"search\":{\"name\":\"search\"}},\"toolsError\":null}],\"nextCursor\":null}";
+            assertThat(signIn.result().toCompletableFuture().get(10, TimeUnit.SECONDS))
+                    .isEqualTo(new McpServerStatus("docs", McpServerStatus.State.CONNECTED, Optional.empty(), ImmutableList.of("search")));
+        }
+
+        driver.mcpSignOut(docs);
+        assertThat(supervisor.probeArgv.getLast()).containsSequence("mcp", "logout").contains("mcp_servers.docs.url=\"https://mcp.example.com/mcp\"",
+                "mcp_oauth_credentials_store=\"file\"", "docs");
+        assertThatThrownBy(() -> driver.mcpSignIn(catalog)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
@@ -4648,6 +4684,7 @@ class TestCodexCliDriver
         private final List<Path> serverCwds = new CopyOnWriteArrayList<>();
         private final List<ProcessOwner> serverOwners = new CopyOnWriteArrayList<>();
         private final List<List<String>> serverArgv = new CopyOnWriteArrayList<>();
+        private final List<List<String>> probeArgv = new CopyOnWriteArrayList<>();
         /** The environment of every process launched, App Server and probe alike, in launch order. */
         private final List<Map<String, String>> environments = new CopyOnWriteArrayList<>();
         private volatile String managedRequirements = "{\"requirements\":null,\"supportsIndependentSpeedModes\":true}";
@@ -4939,6 +4976,10 @@ class TestCodexCliDriver
             if (spec.argv().contains("--version")) {
                 probeCommands.incrementAndGet();
                 output.onOutput(ProcessStream.STDOUT, StandardCharsets.UTF_8.encode(versionOutput + "\n"));
+                return ImmediateProcess.success(probeTermination);
+            }
+            if (spec.argv().contains("logout")) {
+                probeArgv.add(spec.argv());
                 return ImmediateProcess.success(probeTermination);
             }
             if (spec.argv().contains("login")) {
@@ -5433,6 +5474,7 @@ class TestCodexCliDriver
                 }
                 case "model/list" -> respond(id, models.get());
                 case "mcpServerStatus/list" -> respond(id, mcpStatuses.get() != null ? mcpStatuses.get() : "{\"data\":[],\"nextCursor\":null}");
+                case "mcpServer/oauth/login" -> respond(id, "{\"authorizationUrl\":\"https://mcp.example.com/authorize?state=1\",\"loginId\":\"login-1\"}");
                 case "initialized" -> {}
                 case "thread/start" -> {
                     threadRequests.add(message.path("params").deepCopy());

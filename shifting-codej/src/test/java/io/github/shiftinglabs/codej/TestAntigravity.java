@@ -382,6 +382,9 @@ class TestAntigravity
         try (Agent agent = Antigravity.builder().executable(fakeCli()).stateDirectory(folder.resolve("state")).apiKey(() -> "fixture-key-first").build();
                 Session session = agent.startSession(options)) {
             assertThat(session.run(Input.text("mcp-servers"))).isInstanceOf(TurnResult.Completed.class);
+            // Antigravity reports a server's state only inside a session, and has no sign-in of its own to start.
+            assertThat(agent.mcpStatus(options.mcpServers())).extracting(McpServerStatus::state).containsOnly(McpServerStatus.State.UNKNOWN);
+            assertThatThrownBy(() -> agent.mcpSignIn(options.mcpServers().getFirst())).isInstanceOf(AgentException.class);
         }
     }
 

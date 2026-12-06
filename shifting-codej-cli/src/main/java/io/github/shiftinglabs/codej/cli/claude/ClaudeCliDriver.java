@@ -21,6 +21,9 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Maps;
+import io.github.shiftinglabs.codej.McpServer;
+import io.github.shiftinglabs.codej.McpServerStatus;
+import io.github.shiftinglabs.codej.McpSignIn;
 import io.github.shiftinglabs.codej.cli.Log;
 import io.github.shiftinglabs.codej.cli.ProviderInstructions;
 import io.github.shiftinglabs.codej.cli.driver.AgentApprovalHandler;
@@ -256,6 +259,29 @@ public final class ClaudeCliDriver
     public AgentLaneId id()
     {
         return laneId;
+    }
+
+    @Override
+    public List<McpServerStatus> mcpStatus(List<McpServer> servers)
+    {
+        return mcpControl().status(servers);
+    }
+
+    @Override
+    public McpSignIn mcpSignIn(McpServer server)
+    {
+        return mcpControl().signIn(server);
+    }
+
+    @Override
+    public void mcpSignOut(McpServer server)
+    {
+        mcpControl().signOut(server);
+    }
+
+    private ClaudeMcpControl mcpControl()
+    {
+        return new ClaudeMcpControl(supervisor, executable, GitCliEnvironment.withoutCredentials(environment), objectMapper);
     }
 
     @Override

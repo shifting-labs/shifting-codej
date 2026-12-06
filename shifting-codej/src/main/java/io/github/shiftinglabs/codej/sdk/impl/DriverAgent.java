@@ -20,6 +20,9 @@ import io.github.shiftinglabs.codej.AgentException;
 import io.github.shiftinglabs.codej.AgentStatus;
 import io.github.shiftinglabs.codej.Capabilities;
 import io.github.shiftinglabs.codej.Limits;
+import io.github.shiftinglabs.codej.McpServer;
+import io.github.shiftinglabs.codej.McpServerStatus;
+import io.github.shiftinglabs.codej.McpSignIn;
 import io.github.shiftinglabs.codej.Model;
 import io.github.shiftinglabs.codej.Session;
 import io.github.shiftinglabs.codej.SessionOptions;
@@ -49,6 +52,7 @@ import java.util.concurrent.Executor;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
+import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static java.util.Objects.requireNonNull;
 
@@ -242,6 +246,45 @@ public final class DriverAgent
             List<Model> listed = driver.models().stream().map(DriverAgent::model).collect(toImmutableList());
             models = Optional.of(listed);
             return listed;
+        }
+        catch (RuntimeException failure) {
+            throw DriverSession.agentException(failure);
+        }
+    }
+
+    @Override
+    public List<McpServerStatus> mcpStatus(List<McpServer> servers)
+    {
+        checkArgument(servers.stream().map(McpServer::name).distinct().count() == servers.size(), "MCP server names must differ");
+        requireAvailable();
+        try {
+            return driver.mcpStatus(ImmutableList.copyOf(servers));
+        }
+        catch (RuntimeException failure) {
+            throw DriverSession.agentException(failure);
+        }
+    }
+
+    @Override
+    public McpSignIn mcpSignIn(McpServer server)
+    {
+        requireNonNull(server, "server is null");
+        requireAvailable();
+        try {
+            return driver.mcpSignIn(server);
+        }
+        catch (RuntimeException failure) {
+            throw DriverSession.agentException(failure);
+        }
+    }
+
+    @Override
+    public void mcpSignOut(McpServer server)
+    {
+        requireNonNull(server, "server is null");
+        requireAvailable();
+        try {
+            driver.mcpSignOut(server);
         }
         catch (RuntimeException failure) {
             throw DriverSession.agentException(failure);

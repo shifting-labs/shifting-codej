@@ -13,8 +13,14 @@
  */
 package io.github.shiftinglabs.codej.cli.driver;
 
+import io.github.shiftinglabs.codej.McpServer;
+import io.github.shiftinglabs.codej.McpServerStatus;
+import io.github.shiftinglabs.codej.McpSignIn;
+
 import java.util.List;
 import java.util.Optional;
+
+import static com.google.common.collect.ImmutableList.toImmutableList;
 
 /**
  * Adapts one provider lane to the SDK's resumable session contract.
@@ -114,4 +120,24 @@ public interface AgentDriver
      * @throws AgentUnavailableException when the provider cannot open or resume
      */
     AgentSession open(AgentSessionContext context, AgentEventSink events);
+
+    /**
+     * Connects to each server the way a session would and reports what the provider found; a provider that cannot check reports unknown.
+     */
+    default List<McpServerStatus> mcpStatus(List<McpServer> servers)
+    {
+        return servers.stream().map(server -> McpServerStatus.unknown(server.name())).collect(toImmutableList());
+    }
+
+    /** Starts the provider's own browser sign-in to a server. */
+    default McpSignIn mcpSignIn(McpServer server)
+    {
+        throw new AgentUnavailableException(label() + " cannot sign in to MCP servers");
+    }
+
+    /** Removes the provider's sign-in to a server from its profile. */
+    default void mcpSignOut(McpServer server)
+    {
+        throw new AgentUnavailableException(label() + " cannot sign out of MCP servers");
+    }
 }

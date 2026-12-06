@@ -22,6 +22,8 @@ import java.math.BigDecimal;
 import java.net.URI;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -96,6 +98,17 @@ class TestAgentApiValues
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new McpServer.Local("data", " ", ImmutableList.of())).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new McpServer.Local("data", "catalog", ImmutableList.of(), ImmutableMap.of("1TOKEN", "t"))).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void mcpServerStatusesCopyTheirToolsAndNameAnUnknownServer()
+    {
+        List<String> tools = new ArrayList<>(ImmutableList.of("search"));
+        McpServerStatus status = new McpServerStatus("docs", McpServerStatus.State.CONNECTED, Optional.empty(), tools);
+        tools.clear();
+
+        assertThat(status.tools()).containsExactly("search");
+        assertThat(McpServerStatus.unknown("docs")).isEqualTo(new McpServerStatus("docs", McpServerStatus.State.UNKNOWN, Optional.empty(), ImmutableList.of()));
     }
 
     @Test

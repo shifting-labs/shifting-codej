@@ -25,6 +25,8 @@ import io.github.shiftinglabs.codej.Decision;
 import io.github.shiftinglabs.codej.Input;
 import io.github.shiftinglabs.codej.Limits;
 import io.github.shiftinglabs.codej.McpServer;
+import io.github.shiftinglabs.codej.McpServerStatus;
+import io.github.shiftinglabs.codej.McpSignIn;
 import io.github.shiftinglabs.codej.Model;
 import io.github.shiftinglabs.codej.Question;
 import io.github.shiftinglabs.codej.Session;
@@ -191,6 +193,24 @@ final class ReadmeExamples
                         Map.of("CATALOG_TOKEN", catalogToken)))
                 .approvals(approvals)
                 .build());
+    }
+
+    static void mcpSignIn(Agent claude, Browser browser)
+    {
+        McpServer docs = new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp"));
+        if (claude.mcpStatus(List.of(docs)).getFirst().state() == McpServerStatus.State.SIGN_IN_NEEDED) {
+            try (McpSignIn signIn = claude.mcpSignIn(docs)) {
+                browser.open(signIn.url());   // the agent listens for the browser's return
+                McpServerStatus connected = signIn.result().toCompletableFuture().join();
+                System.out.println(connected.tools());
+            }
+        }
+        claude.mcpSignOut(docs);
+    }
+
+    interface Browser
+    {
+        void open(URI url);
     }
 
     // Let it ask questions

@@ -239,13 +239,24 @@ Session session = claude.startSession(SessionOptions.in(checkout)
 ```
 
 The agent connects to these servers with its own MCP client, beside the `codej` server that carries
-your tools. A server that needs a browser sign-in is signed in by the agent, in its own profile:
+your tools. A server that needs a browser sign-in is signed in by the agent, and the sign-in stays in
+the agent's profile for its later sessions:
 
-- Claude: `claude mcp login docs`, with the same `CLAUDE_CONFIG_DIR` and an entry for `docs` that
-  matches the session's.
-- Codex: `codex mcp login docs` with the same `CODEX_HOME`, the session's server as
-  `-c mcp_servers.docs.url=...`, and `-c mcp_oauth_credentials_store="file"`. Each Codex home keeps
-  its sign-ins in its own file, apart from every other Codex on the machine.
+```java
+McpServer docs = new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp"));
+if (claude.mcpStatus(List.of(docs)).getFirst().state() == McpServerStatus.State.SIGN_IN_NEEDED) {
+    try (McpSignIn signIn = claude.mcpSignIn(docs)) {
+        browser.open(signIn.url());   // the agent listens for the browser's return
+        McpServerStatus connected = signIn.result().toCompletableFuture().join();
+        System.out.println(connected.tools());
+    }
+}
+claude.mcpSignOut(docs);
+```
+
+`mcpStatus` connects the way a session would, without a model request, and lists each server's tools.
+Claude CLI and Codex do all three; Antigravity reports `UNKNOWN` and cannot sign in. Each Codex home
+keeps its sign-ins in its own file, apart from every other Codex on the machine.
 
 Calls to a server's tools are approved like the agent's other actions: Claude's permission mode and
 Codex's automatic reviewer decide them, and a call they pass on reaches your `ApprovalHandler` as an
