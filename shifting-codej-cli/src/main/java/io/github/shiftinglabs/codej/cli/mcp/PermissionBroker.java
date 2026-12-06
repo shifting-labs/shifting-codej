@@ -29,6 +29,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.hash.Hashing;
 import com.google.common.io.Resources;
+import io.github.shiftinglabs.codej.McpServer;
 import io.github.shiftinglabs.codej.Tool;
 import io.github.shiftinglabs.codej.cli.driver.AgentApprovalHandler;
 import io.github.shiftinglabs.codej.cli.driver.AgentPermissionScope;
@@ -143,6 +144,18 @@ public final class PermissionBroker
             String taskId, Path worktree, Path runtimeDirectory, Path providerDirectory, AgentPermissionScope scope,
             AgentApprovalHandler approvals, SecretRedactor redactor, Map<String, String> environment, List<Tool> sessionTools)
     {
+        return register(taskId, worktree, runtimeDirectory, providerDirectory, scope, approvals, redactor, environment, sessionTools, ImmutableList.of());
+    }
+
+    /**
+     * Registers the session's tools as {@link #register(String, Path, Path, Path, AgentPermissionScope, AgentApprovalHandler, SecretRedactor, Map, List)}
+     * does, and adds {@code mcpServers} beside them in Claude's configuration. Claude's own permission mode decides calls to their tools.
+     */
+    public McpRegistration register(
+            String taskId, Path worktree, Path runtimeDirectory, Path providerDirectory, AgentPermissionScope scope,
+            AgentApprovalHandler approvals, SecretRedactor redactor, Map<String, String> environment, List<Tool> sessionTools,
+            List<McpServer> mcpServers)
+    {
         requireNonNull(taskId, "taskId is null");
         requireNonNull(worktree, "worktree is null");
         requireNonNull(runtimeDirectory, "runtimeDirectory is null");
@@ -151,6 +164,7 @@ public final class PermissionBroker
         requireNonNull(approvals, "approvals is null");
         requireNonNull(redactor, "redactor is null");
         requireNonNull(environment, "environment is null");
+        checkArgument(mcpServers.stream().noneMatch(server -> server.name().equals(toolServer.name())), "An MCP server is named like the tool server: %s", toolServer.name());
         String token = token();
         Path configFile = providerDirectory.resolve("codej-mcp.json");
         Path settingsFile = providerDirectory.resolve("sandbox-settings.json");
@@ -168,10 +182,12 @@ public final class PermissionBroker
         try {
             Files.createDirectories(providerDirectory);
             // Claude's HTTP first-response deadline otherwise expires after 60 seconds, before the approval card.
-            String json = objectMapper.writeValueAsString(new McpConfiguration(ImmutableMap.of(
+            ImmutableMap.Builder<String, Object> servers = ImmutableMap.<String, Object>builder().put(
                     toolServer.name(),
-                    new McpServer("http", uri.toString(), ImmutableMap.of("Authorization", "Bearer " + token), AgentApprovalHandler.WAIT.plusSeconds(30).toMillis(), true))));
-            writeOwnerOnly(configFile, json);
+                    new ToolServerEntry("http", uri.toString(), ImmutableMap.of("Authorization", "Bearer " + token), AgentApprovalHandler.WAIT.plusSeconds(30).toMillis(), true));
+            mcpServers.forEach(server -> servers.put(server.name(), ClaudeMcpEntries.entry(server)));
+            // Header values and variables are secrets; this file is the session's own and only its owner reads it.
+            writeOwnerOnly(configFile, objectMapper.writeValueAsString(new McpConfiguration(servers.buildOrThrow())));
             if (childGate.isPresent()) {
                 writeOwnerOnly(childGateFile, childGateScript(context));
                 Files.setPosixFilePermissions(childGateFile, PosixFilePermissions.fromString("rwx------"));
@@ -1013,7 +1029,7 @@ public final class PermissionBroker
         }
     }
 
-    private record McpConfiguration(@JsonProperty("mcpServers") Map<String, McpServer> servers)
+    private record McpConfiguration(@JsonProperty("mcpServers") Map<String, Object> servers)
     {
         private McpConfiguration
         {
@@ -1027,9 +1043,9 @@ public final class PermissionBroker
      * search by default, and a deferred {@code report_development_result} is one the agent never finds
      * and never calls, which fails the turn's mandatory report.
      */
-    private record McpServer(String type, String url, Map<String, String> headers, long timeout, boolean alwaysLoad)
+    private record ToolServerEntry(String type, String url, Map<String, String> headers, long timeout, boolean alwaysLoad)
     {
-        private McpServer
+        private ToolServerEntry
         {
             requireNonNull(type, "type is null");
             requireNonNull(url, "url is null");

@@ -14,10 +14,12 @@
 package io.github.shiftinglabs.codej;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.net.URI;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Optional;
@@ -64,6 +66,36 @@ class TestAgentApiValues
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("read_issue");
         assertThatThrownBy(() -> SessionOptions.in(Path.of(".")).approvalTimeout(Duration.ZERO).build()).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void mcpServersCheckTheirNamesAndKeepTheirSettings()
+    {
+        McpServer docs = new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp"), ImmutableMap.of("X-Api-Key", "secret"),
+                Optional.of("client"), Optional.of(5555));
+        McpServer data = new McpServer.Local("data-catalog", "/usr/local/bin/catalog", ImmutableList.of("--stdio"), ImmutableMap.of("CATALOG_TOKEN", "t"));
+
+        SessionOptions options = SessionOptions.in(Path.of(".")).mcpServer(docs).mcpServer(data).build();
+
+        assertThat(options.mcpServers()).containsExactly(docs, data);
+        assertThat(SessionOptions.in(Path.of(".")).build().mcpServers()).isEmpty();
+        assertThatThrownBy(() -> SessionOptions.in(Path.of(".")).mcpServer(docs).mcpServer(new McpServer.Remote("docs", URI.create("http://127.0.0.1/mcp"))).build())
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("docs");
+        assertThatThrownBy(() -> new McpServer.Remote("my docs", URI.create("https://mcp.example.com"))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new McpServer.Remote("x".repeat(65), URI.create("https://mcp.example.com"))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new McpServer.Remote("docs", URI.create("file:///tmp/mcp"))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new McpServer.Remote("docs", URI.create("/mcp"))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new McpServer.Remote("docs", URI.create("https://mcp.example.com"), ImmutableMap.of("X-Key", "a\nb"), Optional.empty(), Optional.empty()))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new McpServer.Remote("docs", URI.create("https://mcp.example.com"), ImmutableMap.of("X Key", "a"), Optional.empty(), Optional.empty()))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new McpServer.Remote("docs", URI.create("https://mcp.example.com"), ImmutableMap.of(), Optional.of(" "), Optional.empty()))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new McpServer.Remote("docs", URI.create("https://mcp.example.com"), ImmutableMap.of(), Optional.empty(), Optional.of(70000)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new McpServer.Local("data", " ", ImmutableList.of())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new McpServer.Local("data", "catalog", ImmutableList.of(), ImmutableMap.of("1TOKEN", "t"))).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

@@ -681,6 +681,7 @@ public final class CodexCliDriver
     {
         requireNonNull(context, "context is null");
         requireNonNull(events, "events is null");
+        context.requireNoMcpServers("Codex");
         timing("codex.session.open.begin", context);
         if (context.sessionReference().stream().anyMatch(reference -> reference.contractVersion() == 2)) {
             throw new AgentUnavailableException("This Codex conversation has an outdated tool list. Start a new task to use live tool discovery");

@@ -17,6 +17,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import io.github.shiftinglabs.codej.McpServer;
 import io.github.shiftinglabs.codej.Tool;
 import io.github.shiftinglabs.codej.cli.TaskScopes;
 import io.github.shiftinglabs.codej.cli.driver.AgentApprovalHandler;
@@ -41,6 +42,7 @@ import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.OutputStream;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -530,6 +532,54 @@ class TestPermissionBroker
         registration.close();
         assertThat(registration.configFile().orElseThrow()).doesNotExist();
         assertThat(broker.handle(token, objectMapper.createObjectNode()).status()).isEqualTo(401);
+    }
+
+    @Test
+    void addsMcpServersBesideTheToolServerAndPassesOnTheirCallsWhenClaudeAsks()
+            throws Exception
+    {
+        PermissionBroker broker = new PermissionBroker(objectMapper);
+        AtomicReference<ProviderApprovalRequest> approval = new AtomicReference<>();
+        AgentApprovalHandler deny = (request, timeout) -> CompletableFuture.completedFuture(ProviderApprovalDecision.deny());
+        McpServer docs = new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp"), ImmutableMap.of("X-Api-Key", "header-secret"),
+                Optional.of("client"), Optional.of(5555));
+        McpServer catalog = new McpServer.Local("catalog", "/usr/local/bin/catalog", ImmutableList.of("--stdio"), ImmutableMap.of("CATALOG_TOKEN", "env-secret"));
+        McpRegistration registration = broker.register("task-1", temporaryDirectory, temporaryDirectory, temporaryDirectory,
+                TaskScopes.of(AgentPermissionPolicy.AUTO, SessionAccess.FULL, false, false),
+                (request, timeout) -> {
+                    approval.set(request);
+                    return CompletableFuture.completedFuture(ProviderApprovalDecision.allow(Optional.empty()));
+                },
+                SecretRedactor.fromEnvironment(ImmutableMap.of()), ImmutableMap.of(), ImmutableList.of(), ImmutableList.of(docs, catalog));
+
+        JsonNode config = objectMapper.readTree(Files.readString(registration.configFile().orElseThrow()));
+        assertThat(config.at("/mcpServers/codej/type").asText()).isEqualTo("http");
+        assertThat(config.at("/mcpServers/docs")).isEqualTo(objectMapper.readTree("""
+                {"type":"http","url":"https://mcp.example.com/mcp","headers":{"X-Api-Key":"header-secret"},"oauth":{"clientId":"client","callbackPort":5555}}
+                """));
+        assertThat(config.at("/mcpServers/catalog")).isEqualTo(objectMapper.readTree("""
+                {"type":"stdio","command":"/usr/local/bin/catalog","args":["--stdio"],"env":{"CATALOG_TOKEN":"env-secret"}}
+                """));
+        assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(registration.configFile().orElseThrow()))).isEqualTo("rw-------");
+        // Claude's own permission mode decides their calls: no rule of the session's sends them to the prompt.
+        assertThat(objectMapper.readTree(Files.readString(registration.settingsFile().orElseThrow())).at("/permissions").has("ask")).isFalse();
+
+        String token = config.at("/mcpServers/codej/headers/Authorization").asText().substring("Bearer ".length());
+        McpHttpResponse called = broker.handle(token, objectMapper.readTree("""
+                {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                "name":"permission_prompt","arguments":{"tool_name":"mcp__docs__search","input":{"query":"release notes"}}}}
+                """));
+        assertThat(objectMapper.readTree(called.body().orElseThrow().at("/result/content/0/text").asText()).get("behavior").asText()).isEqualTo("allow");
+        assertThat(approval.get().kind()).isEqualTo(ProviderApprovalRequest.Kind.TOOL);
+        assertThat(approval.get().detail()).contains("release notes");
+        registration.close();
+
+        assertThatThrownBy(() -> broker.register("task-3", temporaryDirectory, temporaryDirectory, temporaryDirectory,
+                TaskScopes.of(AgentPermissionPolicy.AUTO, SessionAccess.FULL, false, false), deny,
+                SecretRedactor.fromEnvironment(ImmutableMap.of()), ImmutableMap.of(), ImmutableList.of(),
+                ImmutableList.of(new McpServer.Remote("codej", URI.create("https://mcp.example.com/mcp")))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("codej");
     }
 
     @Test

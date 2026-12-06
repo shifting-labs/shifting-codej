@@ -135,6 +135,7 @@ final class ApiEngine
     {
         requireOpen();
         requireNonNull(context, "context is null");
+        context.requireNoMcpServers("The API engine");
         var scope = context.scope();
         boolean coding = coding(context);
         boolean workspace = coding || (!config.toolProviders.isEmpty() && (context.access() == SessionAccess.FULL || context.access() == SessionAccess.READ_ONLY));

@@ -24,6 +24,7 @@ import io.github.shiftinglabs.codej.Codex;
 import io.github.shiftinglabs.codej.Decision;
 import io.github.shiftinglabs.codej.Input;
 import io.github.shiftinglabs.codej.Limits;
+import io.github.shiftinglabs.codej.McpServer;
 import io.github.shiftinglabs.codej.Model;
 import io.github.shiftinglabs.codej.Question;
 import io.github.shiftinglabs.codej.Session;
@@ -179,6 +180,17 @@ final class ReadmeExamples
     {
         Agent codex = Codex.builder().toolServerName("tracker").build();
         return codex;
+    }
+
+    // Connect MCP servers
+    static Session mcpServers(Agent claude, Path checkout, String catalogToken, ApprovalHandler approvals)
+    {
+        return claude.startSession(SessionOptions.in(checkout)
+                .mcpServer(new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp")))
+                .mcpServer(new McpServer.Local("catalog", "/usr/local/bin/catalog-mcp", List.of("--stdio"),
+                        Map.of("CATALOG_TOKEN", catalogToken)))
+                .approvals(approvals)
+                .build());
     }
 
     // Let it ask questions
