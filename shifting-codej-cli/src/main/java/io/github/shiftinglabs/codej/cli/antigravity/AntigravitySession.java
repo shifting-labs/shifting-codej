@@ -15,6 +15,7 @@ package io.github.shiftinglabs.codej.cli.antigravity;
 
 import com.google.common.base.Ascii;
 import com.google.common.collect.ImmutableList;
+import io.github.shiftinglabs.codej.McpServer;
 import io.github.shiftinglabs.codej.cli.ProviderInstructions;
 import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.AgentCapabilities;
 import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.AntigravityMetadata;
@@ -23,6 +24,7 @@ import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.ClientInfo;
 import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.ConfigOption;
 import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.ElicitationCapability;
 import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.ElicitationRequest;
+import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.EnvVariable;
 import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.FormCapability;
 import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.HostReply;
 import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.HostRequest;
@@ -30,6 +32,7 @@ import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.HttpHeader;
 import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.HttpMcpServer;
 import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.Initialize;
 import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.Initialized;
+import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.McpServerSetup;
 import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.MessageChunk;
 import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.Metadata;
 import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.Mode;
@@ -46,6 +49,7 @@ import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.SessionUpdate;
 import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.SetConfig;
 import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.SetMode;
 import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.SetModel;
+import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.StdioMcpServer;
 import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.SystemPrompt;
 import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.Text;
 import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.ToolActivity;
@@ -91,6 +95,7 @@ import java.util.function.Supplier;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
+import static com.google.common.collect.ImmutableList.toImmutableList;
 import static io.github.shiftinglabs.codej.cli.antigravity.AcpClient.await;
 import static io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.INITIALIZE;
 import static io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.NEW_SESSION;
@@ -193,18 +198,34 @@ final class AntigravitySession
                 var extension = new AntigravityMetadata<>(Optional.of(prompt));
                 metadata = Optional.of(new Metadata<>(Optional.of(extension)));
             }
-            List<HttpMcpServer> servers = ImmutableList.of();
+            ImmutableList.Builder<McpServerSetup> servers = ImmutableList.builder();
             if (registration.isPresent()) {
                 if (!capabilities.supportsHttpTools()) {
                     throw new AgentUnavailableException("Antigravity does not support ACP HTTP host tools");
                 }
                 McpRegistration tools = registration.orElseThrow();
                 var authorization = new HttpHeader("Authorization", "Bearer " + tools.token());
-                servers = ImmutableList.of(new HttpMcpServer(AntigravityPolicy.TOOL_SERVER, tools.endpoint(), ImmutableList.of(authorization)));
+                servers.add(new HttpMcpServer(AntigravityPolicy.TOOL_SERVER, tools.endpoint(), ImmutableList.of(authorization)));
+            }
+            for (McpServer server : context.mcpServers()) {
+                if (server.name().equals(AntigravityPolicy.TOOL_SERVER)) {
+                    throw new AgentUnavailableException("An MCP server is named like the SDK's tool server: " + server.name());
+                }
+                servers.add(switch (server) {
+                    case McpServer.Remote remote -> {
+                        if (!capabilities.supportsHttpTools()) {
+                            throw new AgentUnavailableException("Antigravity does not support ACP HTTP MCP servers");
+                        }
+                        yield new HttpMcpServer(remote.name(), remote.url(),
+                                remote.headers().entrySet().stream().map(header -> new HttpHeader(header.getKey(), header.getValue())).collect(toImmutableList()));
+                    }
+                    case McpServer.Local local -> new StdioMcpServer(local.name(), local.command(), local.arguments(),
+                            local.environment().entrySet().stream().map(variable -> new EnvVariable(variable.getKey(), variable.getValue())).collect(toImmutableList()));
+                });
             }
             SessionDetails setup;
             boolean resume = reference != null;
-            SessionSetup params = new SessionSetup(checkout.toString(), Optional.ofNullable(reference).map(AgentSessionRef::providerValue), servers, metadata);
+            SessionSetup params = new SessionSetup(checkout.toString(), Optional.ofNullable(reference).map(AgentSessionRef::providerValue), servers.build(), metadata);
             if (reference == null) {
                 setup = await(client.request(NEW_SESSION, params), startupTimeout);
                 String id = setup.sessionId().filter(value -> !value.isBlank())
@@ -269,7 +290,8 @@ final class AntigravitySession
                 || !next.taskId().equals(context.taskId()) || !next.worktree().equals(context.worktree())
                 || !next.providerDirectory().equals(context.providerDirectory()) || !next.runtimeDirectory().equals(context.runtimeDirectory())
                 || !next.scope().equals(context.scope()) || next.asksUser() != context.asksUser()
-                || !next.managedInstructions().equals(context.managedInstructions()) || !next.sessionTools().equals(context.sessionTools())) {
+                || !next.managedInstructions().equals(context.managedInstructions()) || !next.sessionTools().equals(context.sessionTools())
+                || !next.mcpServers().equals(context.mcpServers())) {
             return false;
         }
         context = next;

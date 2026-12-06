@@ -83,6 +83,7 @@ while IFS= read -r frame; do
             result='{"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":true},"sessionCapabilities":{"resume":{},"close":{}},"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}}' ;;
         *'"method":"session/new"'*)
             opened_by=new
+            setup=$frame
             result='{"sessionId":"'$session_id'","models":{"currentModelId":"default","availableModels":[{"modelId":"gemini-test","name":"Gemini Test"}]},"configOptions":'$config_options'}' ;;
         *'"method":"session/resume"'*)
             # Accept every ID here so the public test detects whether the host checks its own receipt.
@@ -170,6 +171,13 @@ while IFS= read -r frame; do
             command_tool '["git","update-ref","refs/remotes/origin/main","HEAD"]' '"exitCode\":128'
             command_tool '["/bin/cp","change.txt","../main/foreign.txt"]' '"exitCode\":1'
             text_update "Local commit complete"
+            result='{"stopReason":"end_turn"}' ;;
+        *'"method":"session/prompt"'*'"text":"mcp-servers"'*)
+            for expected in '"name":"docs"' '"url":"https://mcp.example.com/mcp"' '"type":"http"' '{"name":"X-Api-Key","value":"header-secret"}' \
+                    '"name":"catalog","command":"/usr/local/bin/catalog","args":["--stdio"],"env":[{"name":"CATALOG_TOKEN","value":"env-secret"}]'; do
+                case "$setup" in *"$expected"*) ;; *) fixture_error "Missing MCP server setup: $expected" ;; esac
+            done
+            text_update "MCP servers received"
             result='{"stopReason":"end_turn"}' ;;
         *'"method":"session/prompt"'*'"text":"tools-only"'*|*'"method":"session/prompt"'*'"text":"text-only"'*)
             [ "$agent" = codej-tools ] && [ -z "$mode" ] || fixture_error "Expected tools-only agent"

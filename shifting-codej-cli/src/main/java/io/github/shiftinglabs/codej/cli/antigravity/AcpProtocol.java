@@ -272,7 +272,7 @@ final class AcpProtocol
     record McpCapabilities(boolean http) {}
 
     @JsonInclude(NON_ABSENT)
-    record SessionSetup(String cwd, Optional<String> sessionId, List<HttpMcpServer> mcpServers, @JsonProperty("_meta") Optional<Metadata<String>> metadata)
+    record SessionSetup(String cwd, Optional<String> sessionId, List<McpServerSetup> mcpServers, @JsonProperty("_meta") Optional<Metadata<String>> metadata)
     {
         SessionSetup
         {
@@ -530,7 +530,36 @@ final class AcpProtocol
     record IgnoredUpdate()
             implements SessionUpdate {}
 
+    /** An MCP server the agent connects to itself; ACP names an HTTP one by its type and leaves a stdio one untyped. */
+    sealed interface McpServerSetup
+            permits HttpMcpServer, StdioMcpServer
+    {
+        String name();
+    }
+
+    record StdioMcpServer(String name, String command, List<String> args, List<EnvVariable> env)
+            implements McpServerSetup
+    {
+        StdioMcpServer
+        {
+            requireNonNull(name, "name is null");
+            requireNonNull(command, "command is null");
+            args = ImmutableList.copyOf(args);
+            env = ImmutableList.copyOf(env);
+        }
+    }
+
+    record EnvVariable(String name, String value)
+    {
+        EnvVariable
+        {
+            requireNonNull(name, "name is null");
+            requireNonNull(value, "value is null");
+        }
+    }
+
     record HttpMcpServer(String name, URI url, List<HttpHeader> headers)
+            implements McpServerSetup
     {
         HttpMcpServer
         {
