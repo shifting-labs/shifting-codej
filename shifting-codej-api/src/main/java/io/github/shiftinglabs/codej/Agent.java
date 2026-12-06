@@ -82,7 +82,7 @@ public interface Agent
 
     /**
      * Connects to each server the way a session would, without a session or any model request, and reports what the agent found.
-     * Claude CLI and Codex start a short helper process; an agent that cannot check a server reports {@link
+     * Claude CLI and Codex start a short helper process, and the direct API engine connects itself; an agent that cannot check a server reports {@link
      * McpServerStatus.State#UNKNOWN}. Blocks for a few seconds.
      *
      * @param servers the servers, with distinct names

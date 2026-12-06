@@ -255,8 +255,9 @@ claude.mcpSignOut(docs);
 ```
 
 `mcpStatus` connects the way a session would, without a model request, and lists each server's tools.
-Claude CLI and Codex do all three; Antigravity reports `UNKNOWN` and cannot sign in. Each Codex home
-keeps its sign-ins in its own file, apart from every other Codex on the machine.
+Claude CLI and Codex do all three; Antigravity reports `UNKNOWN` and cannot sign in; the direct API
+engine checks servers but cannot sign in. Each Codex home keeps its sign-ins in its own file, apart
+from every other Codex on the machine.
 
 Calls to a server's tools are approved like the agent's other actions: Claude's permission mode and
 Codex's automatic reviewer decide them, and a call they pass on reaches your `ApprovalHandler` as an
@@ -264,7 +265,27 @@ Codex's automatic reviewer decide them, and a call they pass on reaches your `Ap
 on every call. Header values and variables never reach a command line: Claude reads them from a file
 only you can read, and Codex from its own environment, which model commands do not inherit.
 Antigravity gets the servers in its session setup. It has no sign-in command, so give it servers
-that need no browser sign-in. The direct API engine refuses a session that names MCP servers.
+that need no browser sign-in.
+
+`ClaudeApi` and `DeepSeekApi` connect with their own small MCP client when the session opens, and
+close the connections when it closes: local commands, and remote servers that need no sign-in or
+take a token in a header.
+
+```java
+Session session = api.startSession(SessionOptions.in(workDir)
+        .access(Access.TOOLS_ONLY)
+        .mcpServer(new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp"),
+                Map.of("Authorization", "Bearer " + docsToken), Optional.empty(), Optional.empty()))
+        .approvals(approvals)
+        .build());
+```
+
+The model sees each tool as `<server>__<tool>`, such as `docs__search`. A name with other characters
+is lowercased, gets `_` for each of them, and ends in a short hash. A call reaches your
+`ApprovalHandler` as an `Approval.ToolUse`, like a call to your own tools. Text results reach the
+model; images and other content are only named. The engine cannot sign in through a browser: it
+refuses a server with a `clientId` or `callbackPort`, a server that answers 401 stops the session
+from starting, and `mcpStatus` reports both as `SIGN_IN_NEEDED`.
 
 ## Let it ask questions
 

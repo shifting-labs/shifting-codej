@@ -36,15 +36,10 @@ public class TestAgentSessionContext
     Path directory;
 
     @Test
-    void aProviderWithoutMcpSupportRefusesAContextThatNamesServers()
+    void aTaskScopeKeepsTheServersAndATextOnlySessionHasNone()
     {
-        AgentSessionContext plain = context(SessionAccess.FULL, ImmutableList.of());
         AgentSessionContext withServers = context(SessionAccess.FULL, ImmutableList.of(DOCS));
 
-        plain.requireNoMcpServers("Codex");
-        assertThatThrownBy(() -> withServers.requireNoMcpServers("Codex"))
-                .isInstanceOf(AgentUnavailableException.class)
-                .hasMessage("Codex cannot connect to MCP servers");
         assertThat(withServers.withTaskScope(withServers.scope(), true).mcpServers()).containsExactly(DOCS);
         assertThatThrownBy(() -> context(SessionAccess.TEXT_ONLY, ImmutableList.of(DOCS))).isInstanceOf(IllegalArgumentException.class);
     }

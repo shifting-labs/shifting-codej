@@ -27,6 +27,7 @@ import io.github.shiftinglabs.codej.Decision;
 import io.github.shiftinglabs.codej.DeliveryUncertainException;
 import io.github.shiftinglabs.codej.Input;
 import io.github.shiftinglabs.codej.Limits;
+import io.github.shiftinglabs.codej.McpServer;
 import io.github.shiftinglabs.codej.Model;
 import io.github.shiftinglabs.codej.Question;
 import io.github.shiftinglabs.codej.QuestionHandler;
@@ -66,6 +67,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -522,6 +524,9 @@ class TestDriverAgent
 
         agent.startSession(SessionOptions.in(checkout).access(Access.TOOLS_ONLY).build());
         assertThat(driver.last().context.access()).isEqualTo(SessionAccess.TEXT_ONLY);
+
+        agent.startSession(SessionOptions.in(checkout).access(Access.TOOLS_ONLY).mcpServer(new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp"))).build());
+        assertThat(driver.last().context.access()).isEqualTo(SessionAccess.TOOLS_ONLY);
     }
 
     @Test

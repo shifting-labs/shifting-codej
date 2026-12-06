@@ -48,6 +48,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.stream.Collectors;
 
 import static io.github.shiftinglabs.codej.cli.api.ApiEngine.CALLBACK;
 import static java.util.Objects.requireNonNull;
@@ -65,6 +66,7 @@ final class ApiSession
     ToolDispatcher dispatcher;
     Optional<BuiltinTools> builtins = Optional.empty();
     private final SessionToolSets toolSets = new SessionToolSets();
+    private final SessionMcpServers mcpServers = new SessionMcpServers();
     final SessionPromptSources prompts = new SessionPromptSources();
     final SessionExtensions extensions = new SessionExtensions();
     final ToolRequirements grants;
@@ -140,6 +142,8 @@ final class ApiSession
             context.sessionTools().forEach(tool -> registrations.add(legacy(tool, false)));
             builtins.ifPresent(value -> value.tools().forEach(tool -> registrations.add(legacy(tool, true))));
             registrations.addAll(toolSets.open(plan, assembly()));
+            registrations.addAll(mcpServers.open(context.mcpServers(), context.worktree(),
+                    registrations.stream().map(registration -> registration.definition.name()).collect(Collectors.toSet()), config.approveTools || builtins.isPresent()));
             tools = ApiToolRegistry.registered(registrations);
             dispatcher = new ToolDispatcher(tools, config.shutdownTimeout, config.toolExecutionBudget);
             ExtensionScope scope = new ExtensionScope();
@@ -153,6 +157,9 @@ final class ApiSession
                 store.save(before);
             }
             builtins.ifPresent(BuiltinTools::committed);
+        }
+        catch (McpConnection.Failure failure) {
+            throw failure;
         }
         catch (IOException | RuntimeException failure) {
             throw new AgentUnavailableException("API tool resources could not be initialized; required backends must enforce containment");
@@ -276,6 +283,7 @@ final class ApiSession
                 extensions.close();
                 prompts.close();
                 toolSets.close();
+                mcpServers.close();
                 if (builtins.isPresent()) {
                     builtins.orElseThrow().close();
                 }
