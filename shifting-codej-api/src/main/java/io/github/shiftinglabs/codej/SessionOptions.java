@@ -105,6 +105,25 @@ public record SessionOptions(
     /**
      * Creates options without MCP servers.
      *
+     * @param workingDirectory see {@link #workingDirectory()}
+     * @param access see {@link #access()}
+     * @param network see {@link #network()}
+     * @param model see {@link #model()}
+     * @param effort see {@link #effort()}
+     * @param instructions see {@link #instructions()}
+     * @param tools see {@link #tools()}
+     * @param approvals see {@link #approvals()}
+     * @param approvalTimeout see {@link #approvalTimeout()}
+     * @param questions see {@link #questions()}
+     * @param writableRoots see {@link #writableRoots()}
+     * @param deniedCommands see {@link #deniedCommands()}
+     * @param deniedReads see {@link #deniedReads()}
+     * @param webSearch see {@link #webSearch()}
+     * @param commits see {@link #commits()}
+     * @param subagents see {@link #subagents()}
+     * @param approveEveryCommand see {@link #approveEveryCommand()}
+     * @param approveEveryEdit see {@link #approveEveryEdit()}
+     * @param fixedSandbox see {@link #fixedSandbox()}
      * @deprecated use {@link #in(Path)}; this constructor predates {@code mcpServers}
      */
     @Deprecated

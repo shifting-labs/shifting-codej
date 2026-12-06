@@ -59,6 +59,42 @@ def compare(output, name, before, after):
 
 TURN_FAILURE_KIND = "io.github.shiftinglabs.codej.cli.driver.AgentTurnFailureKind"
 # 0.169.0-3 reports a subagent stopped by its parent or the user as stopped, not failed.
+CODEJ = "io.github.shiftinglabs.codej"
+SESSION_OPTIONS_RECORD = 'io.github.shiftinglabs.codej.SessionOptions' + " record [" + ", ".join((
+    'java.nio.file.Path workingDirectory',
+    'io.github.shiftinglabs.codej.Access access',
+    'boolean network',
+    'java.util.Optional model',
+    'java.util.Optional effort',
+    'java.util.Optional instructions',
+    'java.util.List tools',
+    'io.github.shiftinglabs.codej.ApprovalHandler approvals',
+    'java.time.Duration approvalTimeout',
+    'java.util.Optional questions',
+    'java.util.List writableRoots',
+    'java.util.List deniedCommands',
+    'java.util.List deniedReads',
+    'boolean webSearch',
+    'boolean commits',
+    'io.github.shiftinglabs.codej.SessionOptions$Subagents subagents',
+    'boolean approveEveryCommand',
+    'boolean approveEveryEdit',
+    'boolean fixedSandbox',
+)) + "]"
+SESSION_CONTEXT_RECORD = 'io.github.shiftinglabs.codej.cli.driver.AgentSessionContext' + " record [" + ", ".join((
+    'java.lang.String taskId',
+    'java.nio.file.Path worktree',
+    'java.nio.file.Path runtimeDirectory',
+    'java.nio.file.Path providerDirectory',
+    'io.github.shiftinglabs.codej.cli.driver.AgentPermissionScope scope',
+    'java.util.Optional sessionReference',
+    'io.github.shiftinglabs.codej.cli.driver.AgentApprovalHandler approvals',
+    'java.util.Optional model',
+    'java.util.Optional effort',
+    'java.lang.String managedInstructions',
+    'java.util.List sessionTools',
+    'boolean asksUser',
+)) + "]"
 ACTIVITY = "io.github.shiftinglabs.codej.AgentEvent$Activity"
 ACTIVITY_STATE = "io.github.shiftinglabs.codej.cli.driver.ProviderAgentEvent$ActivityState"
 LIFECYCLE_PHASE = "io.github.shiftinglabs.codej.cli.driver.ProviderAgentEvent$LifecyclePhase"
@@ -77,8 +113,44 @@ ADDITIVE_API_MEMBERS = {
         "    descriptor: ()Lio/github/shiftinglabs/codej/Codex$Builder;\n\n",
         f"  public static final {ACTIVITY} STOPPED;\n"
         f"    descriptor: L{ACTIVITY.replace('.', '/')};\n",
+        # 0.174.0-2 lets every session declare MCP servers and each agent report and change its sign-in to them.
+        f"  public default java.util.List<{CODEJ}.McpServerStatus> mcpStatus(java.util.List<{CODEJ}.McpServer>);\n"
+        "    descriptor: (Ljava/util/List;)Ljava/util/List;\n\n",
+        f"  public default {CODEJ}.McpSignIn mcpSignIn({CODEJ}.McpServer);\n"
+        "    descriptor: (Lio/github/shiftinglabs/codej/McpServer;)Lio/github/shiftinglabs/codej/McpSignIn;\n\n",
+        f"  public default void mcpSignOut({CODEJ}.McpServer);\n"
+        "    descriptor: (Lio/github/shiftinglabs/codej/McpServer;)V\n\n",
+        f"  public {CODEJ}.SessionOptions(java.nio.file.Path, {CODEJ}.Access, boolean, java.util.Optional<java.lang.String>, "
+        "java.util.Optional<java.lang.String>, java.util.Optional<java.lang.String>, "
+        f"java.util.List<{CODEJ}.Tool>, {CODEJ}.ApprovalHandler, java.time.Duration, java.util.Optional<{CODEJ}.QuestionHandler>, "
+        "java.util.List<java.nio.file.Path>, java.util.List<java.lang.String>, java.util.List<java.nio.file.Path>, boolean, boolean, "
+        f"{CODEJ}.SessionOptions$Subagents, boolean, boolean, boolean, java.util.List<{CODEJ}.McpServer>);\n"
+        "    descriptor: (Ljava/nio/file/Path;Lio/github/shiftinglabs/codej/Access;ZLjava/util/Optional;Ljava/util/Optional;Ljava/util/Optional;"
+        "Ljava/util/List;Lio/github/shiftinglabs/codej/ApprovalHandler;Ljava/time/Duration;Ljava/util/Optional;Ljava/util/List;Ljava/util/List;"
+        "Ljava/util/List;ZZLio/github/shiftinglabs/codej/SessionOptions$Subagents;ZZZLjava/util/List;)V\n\n",
+        f"\n  public java.util.List<{CODEJ}.McpServer> mcpServers();\n"
+        "    descriptor: ()Ljava/util/List;\n",
+        f"  public {CODEJ}.SessionOptions$Builder mcpServer({CODEJ}.McpServer);\n"
+        "    descriptor: (Lio/github/shiftinglabs/codej/McpServer;)Lio/github/shiftinglabs/codej/SessionOptions$Builder;\n\n",
     ),
     "legacy-driver-spi": (
+        # 0.174.0-2: drivers may report MCP status and sign-ins, and a session context carries its MCP servers.
+        f"\n  public default java.util.List<{CODEJ}.McpServerStatus> mcpStatus(java.util.List<{CODEJ}.McpServer>);\n"
+        "    descriptor: (Ljava/util/List;)Ljava/util/List;\n\n"
+        f"  public default {CODEJ}.McpSignIn mcpSignIn({CODEJ}.McpServer);\n"
+        "    descriptor: (Lio/github/shiftinglabs/codej/McpServer;)Lio/github/shiftinglabs/codej/McpSignIn;\n\n"
+        f"  public default void mcpSignOut({CODEJ}.McpServer);\n"
+        "    descriptor: (Lio/github/shiftinglabs/codej/McpServer;)V\n",
+        f"  public {CODEJ}.cli.driver.AgentSessionContext(java.lang.String, java.nio.file.Path, java.nio.file.Path, "
+        f"java.nio.file.Path, {CODEJ}.cli.driver.AgentPermissionScope, java.util.Optional<{CODEJ}.cli.driver.AgentSessionRef>, "
+        f"{CODEJ}.cli.driver.AgentApprovalHandler, java.util.Optional<java.lang.String>, java.util.Optional<java.lang.String>, "
+        f"java.lang.String, java.util.List<{CODEJ}.Tool>, boolean, java.util.List<{CODEJ}.McpServer>);\n"
+        "    descriptor: (Ljava/lang/String;Ljava/nio/file/Path;Ljava/nio/file/Path;Ljava/nio/file/Path;"
+        "Lio/github/shiftinglabs/codej/cli/driver/AgentPermissionScope;Ljava/util/Optional;"
+        "Lio/github/shiftinglabs/codej/cli/driver/AgentApprovalHandler;Ljava/util/Optional;Ljava/util/Optional;Ljava/lang/String;"
+        "Ljava/util/List;ZLjava/util/List;)V\n\n",
+        f"\n  public java.util.List<{CODEJ}.McpServer> mcpServers();\n"
+        "    descriptor: ()Ljava/util/List;\n",
         f"  public static final {TURN_FAILURE_KIND} DELIVERY_UNCERTAIN;\n"
         f"    descriptor: L{TURN_FAILURE_KIND.replace('.', '/')};\n",
         f"  public static final {ACTIVITY_STATE} STOPPED;\n"
@@ -87,6 +159,9 @@ ADDITIVE_API_MEMBERS = {
         f"    descriptor: L{LIFECYCLE_PHASE.replace('.', '/')};\n",
     ),
     "records-enums-runtime-constants": (
+        # 0.174.0-2 adds one component, mcpServers, at the end of both records.
+        (SESSION_OPTIONS_RECORD[:-1] + ', java.util.List mcpServers' + "]\n", SESSION_OPTIONS_RECORD + "\n"),
+        (SESSION_CONTEXT_RECORD[:-1] + ', java.util.List mcpServers' + "]\n", SESSION_CONTEXT_RECORD + "\n"),
         f"{TURN_FAILURE_KIND}.DELIVERY_UNCERTAIN=DELIVERY_UNCERTAIN\n",
         (f"{TURN_FAILURE_KIND} enum [AUTHENTICATION_REQUIRED, DELIVERY_UNCERTAIN]\n",
          f"{TURN_FAILURE_KIND} enum [AUTHENTICATION_REQUIRED]\n"),
