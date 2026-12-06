@@ -14,6 +14,7 @@
 package io.github.shiftinglabs.codej.cli.driver;
 
 import com.google.common.collect.ImmutableList;
+import io.github.shiftinglabs.codej.McpServer;
 import io.github.shiftinglabs.codej.Tool;
 
 import java.nio.file.Path;
@@ -30,6 +31,7 @@ import static java.util.Objects.requireNonNull;
  * @param asksUser whether the agent may ask the user a question with choices (Claude's {@code AskUserQuestion}); each question reaches the
  * {@code approvals}, and the user's answers ride back on the allow. The host application decides it: someone must be there to answer
  * @param scope what the session may do: its access and the settings the host application chose for it
+ * @param mcpServers MCP servers the provider connects to with its own client
  */
 public record AgentSessionContext(
         String taskId,
@@ -43,7 +45,8 @@ public record AgentSessionContext(
         Optional<String> effort,
         String managedInstructions,
         List<Tool> sessionTools,
-        boolean asksUser)
+        boolean asksUser,
+        List<McpServer> mcpServers)
 {
     public AgentSessionContext(
             String taskId, Path worktree, Path runtimeDirectory, Path providerDirectory, AgentPermissionPolicy permissionPolicy,
@@ -63,6 +66,14 @@ public record AgentSessionContext(
                 effort, managedInstructions, sessionTools, false);
     }
 
+    public AgentSessionContext(
+            String taskId, Path worktree, Path runtimeDirectory, Path providerDirectory, AgentPermissionScope scope, Optional<AgentSessionRef> sessionReference,
+            AgentApprovalHandler approvals, Optional<String> model, Optional<String> effort, String managedInstructions, List<Tool> sessionTools, boolean asksUser)
+    {
+        this(taskId, worktree, runtimeDirectory, providerDirectory, scope, sessionReference, approvals, model, effort, managedInstructions, sessionTools, asksUser,
+                ImmutableList.of());
+    }
+
     public AgentSessionContext
     {
         checkText(taskId, "taskId");
@@ -77,6 +88,8 @@ public record AgentSessionContext(
         requireNonNull(effort, "effort is null").ifPresent(value -> checkText(value, "effort"));
         requireNonNull(managedInstructions, "managedInstructions is null");
         sessionTools = ImmutableList.copyOf(sessionTools);
+        mcpServers = ImmutableList.copyOf(mcpServers);
+        checkArgument(mcpServers.isEmpty() || access != SessionAccess.TEXT_ONLY, "A text-only session has no MCP servers");
         checkArgument(sessionTools.isEmpty() || access != SessionAccess.TEXT_ONLY, "A text-only session has no tools");
         checkArgument(model.isPresent() || effort.isEmpty(), "effort requires a model");
         checkArgument(!scope.review() || access == SessionAccess.FULL || access == SessionAccess.REVIEW_READ_ONLY, "Only a task's own or borrowed checkout is reviewed");
@@ -92,7 +105,19 @@ public record AgentSessionContext(
     public AgentSessionContext withTaskScope(AgentPermissionScope scope, boolean asksUser)
     {
         return new AgentSessionContext(taskId, worktree, runtimeDirectory, providerDirectory, scope, sessionReference, approvals, model, effort,
-                managedInstructions, sessionTools, asksUser);
+                managedInstructions, sessionTools, asksUser, mcpServers);
+    }
+
+    /**
+     * Refuses this context when it names MCP servers, for a provider that cannot run them.
+     *
+     * @throws AgentUnavailableException when it names any
+     */
+    public void requireNoMcpServers(String provider)
+    {
+        if (!mcpServers.isEmpty()) {
+            throw new AgentUnavailableException(provider + " cannot connect to MCP servers");
+        }
     }
 
     public AgentPermissionPolicy permissionPolicy()

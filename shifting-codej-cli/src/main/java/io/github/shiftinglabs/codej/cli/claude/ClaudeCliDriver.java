@@ -735,7 +735,8 @@ public final class ClaudeCliDriver
                     this::requestApproval,
                     ClaudeCliDriver.this.redactor,
                     environment,
-                    context.sessionTools());
+                    context.sessionTools(),
+                    context.mcpServers());
             this.permissionScope = context.scope();
             // The host application's own part of the instructions every turn's launch arguments carry; see argv.
             this.setup = ProviderInstructions.setup(permissionScope, PLAN_INSTRUCTION, Optional.of(registration.toolsDigest()),

@@ -227,6 +227,26 @@ and both providers get a `codej_call_tool` catalog. To use your application's na
 Agent codex = Codex.builder().toolServerName("tracker").build();
 ```
 
+## Connect MCP servers
+
+```java
+Session session = claude.startSession(SessionOptions.in(checkout)
+        .mcpServer(new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp")))
+        .mcpServer(new McpServer.Local("catalog", "/usr/local/bin/catalog-mcp", List.of("--stdio"),
+                Map.of("CATALOG_TOKEN", catalogToken)))
+        .approvals(approvals)
+        .build());
+```
+
+The agent connects to these servers with its own MCP client, beside the `codej` server that carries
+your tools. A server that needs a browser sign-in is signed in by the agent, in its own profile:
+for Claude, `claude mcp login docs` with the same profile and an entry for `docs` that matches the
+session's. Calls to a server's tools are approved like the agent's other actions: Claude's
+permission mode decides them, and a call it passes on reaches your `ApprovalHandler` as an
+`Approval.ToolUse` such as `mcp__docs__search`. Header values and variables are written only to
+files only you can read. Claude CLI runs MCP servers; Codex, Antigravity and the direct API engine
+refuse a session that names any.
+
 ## Let it ask questions
 
 ```java

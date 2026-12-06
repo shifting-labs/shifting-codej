@@ -47,6 +47,7 @@ import static java.util.Objects.requireNonNull;
  * @param approveEveryCommand whether every command, sandboxed or not, goes to {@code approvals} first
  * @param approveEveryEdit whether every file edit goes to {@code approvals} first, even inside the working directory
  * @param fixedSandbox whether nothing during the session can widen its sandbox
+ * @param mcpServers MCP servers the agent connects to with its own client, with distinct names
  */
 public record SessionOptions(
         Path workingDirectory,
@@ -67,13 +68,14 @@ public record SessionOptions(
         Subagents subagents,
         boolean approveEveryCommand,
         boolean approveEveryEdit,
-        boolean fixedSandbox)
+        boolean fixedSandbox,
+        List<McpServer> mcpServers)
 {
     /**
-     * Creates options; copies {@code tools}.
+     * Creates options; copies {@code tools} and {@code mcpServers}.
      *
      * @throws IllegalArgumentException when {@code workingDirectory} or a path in {@code writableRoots} or {@code deniedReads} is
-     *         relative, two tools share a name, a denied command is blank, or {@code approvalTimeout} is not positive
+     *         relative, two tools or two MCP servers share a name, a denied command is blank, or {@code approvalTimeout} is not positive
      */
     public SessionOptions
     {
@@ -95,6 +97,25 @@ public record SessionOptions(
         deniedReads = ImmutableList.copyOf(deniedReads);
         deniedReads.forEach(path -> checkArgument(path.isAbsolute(), "A denied path is not absolute: %s", path));
         requireNonNull(subagents, "subagents is null");
+        mcpServers = ImmutableList.copyOf(mcpServers);
+        checkArgument(mcpServers.stream().map(McpServer::name).distinct().count() == mcpServers.size(), "MCP server names must differ: %s",
+                mcpServers.stream().map(McpServer::name).collect(toImmutableList()));
+    }
+
+    /**
+     * Creates options without MCP servers.
+     *
+     * @deprecated use {@link #in(Path)}; this constructor predates {@code mcpServers}
+     */
+    @Deprecated
+    public SessionOptions(
+            Path workingDirectory, Access access, boolean network, Optional<String> model, Optional<String> effort, Optional<String> instructions,
+            List<Tool> tools, ApprovalHandler approvals, Duration approvalTimeout, Optional<QuestionHandler> questions, List<Path> writableRoots,
+            List<String> deniedCommands, List<Path> deniedReads, boolean webSearch, boolean commits, Subagents subagents, boolean approveEveryCommand,
+            boolean approveEveryEdit, boolean fixedSandbox)
+    {
+        this(workingDirectory, access, network, model, effort, instructions, tools, approvals, approvalTimeout, questions, writableRoots, deniedCommands,
+                deniedReads, webSearch, commits, subagents, approveEveryCommand, approveEveryEdit, fixedSandbox, ImmutableList.of());
     }
 
     /** Whether a session's agent may start subagents. */
@@ -137,6 +158,7 @@ public record SessionOptions(
         private final ImmutableList.Builder<Path> writableRoots = ImmutableList.builder();
         private final ImmutableList.Builder<String> deniedCommands = ImmutableList.builder();
         private final ImmutableList.Builder<Path> deniedReads = ImmutableList.builder();
+        private final ImmutableList.Builder<McpServer> mcpServers = ImmutableList.builder();
         private boolean webSearch;
         private boolean commits;
         private Subagents subagents = Subagents.ALLOWED;
@@ -217,6 +239,19 @@ public record SessionOptions(
         public Builder tool(Tool tool)
         {
             tools.add(tool);
+            return this;
+        }
+
+        /**
+         * Connects the agent to one more MCP server, with its own client. Claude CLI runs them; other agents refuse a session that
+         * has any.
+         *
+         * @param server the server; its name must differ from the other servers'
+         * @return this builder
+         */
+        public Builder mcpServer(McpServer server)
+        {
+            mcpServers.add(server);
             return this;
         }
 
@@ -373,14 +408,14 @@ public record SessionOptions(
          * Builds the options.
          *
          * @return the options
-         * @throws IllegalArgumentException when two tools share a name, a path is relative, a denied command is blank, or the approval
-         *         timeout is not positive
+         * @throws IllegalArgumentException when two tools or two MCP servers share a name, a path is relative, a denied command is
+         *         blank, or the approval timeout is not positive
          */
         public SessionOptions build()
         {
             return new SessionOptions(workingDirectory, access, network, model, effort, instructions, tools.build(), approvals, approvalTimeout, questions,
                     writableRoots.build(), deniedCommands.build(), deniedReads.build(), webSearch, commits, subagents, approveEveryCommand, approveEveryEdit,
-                    fixedSandbox);
+                    fixedSandbox, mcpServers.build());
         }
     }
 }

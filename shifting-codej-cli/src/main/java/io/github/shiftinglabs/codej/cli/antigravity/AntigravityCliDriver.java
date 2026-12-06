@@ -301,6 +301,7 @@ public final class AntigravityCliDriver
     {
         validate(context);
         requireNonNull(events, "events is null");
+        context.requireNoMcpServers("Antigravity");
         Object token = new Object();
         try {
             AntigravityPolicy.checkDirectories(home, context.worktree());

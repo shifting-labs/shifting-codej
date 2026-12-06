@@ -311,7 +311,8 @@ final class DriverSession
                 effort.filter(_ -> model.isPresent()),
                 options.instructions().orElse(""),
                 options.tools(),
-                asksUser);
+                asksUser,
+                options.mcpServers());
     }
 
     @Override
