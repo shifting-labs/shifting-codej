@@ -252,7 +252,8 @@ Codex's automatic reviewer decide them, and a call they pass on reaches your `Ap
 `Approval.ToolUse` such as `mcp__docs__search`. A Codex session that approves every command passes
 on every call. Header values and variables never reach a command line: Claude reads them from a file
 only you can read, and Codex from its own environment, which model commands do not inherit.
-Antigravity and the direct API engine refuse a session that names MCP servers.
+Antigravity gets the servers in its session setup. It has no sign-in command, so give it servers
+that need no browser sign-in. The direct API engine refuses a session that names MCP servers.
 
 ## Let it ask questions
 

@@ -19,12 +19,14 @@ import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
@@ -366,6 +368,21 @@ class TestAntigravity
             }
         }
         assertThat(checkout.resolve("protected.txt")).hasContent("checkout");
+    }
+
+    @Test
+    void givesTheSessionsMcpServersToAntigravity()
+            throws Exception
+    {
+        Path checkout = Files.createDirectory(folder.resolve("checkout"));
+        SessionOptions options = SessionOptions.in(checkout)
+                .mcpServer(new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp"), Map.of("X-Api-Key", "header-secret"), Optional.empty(), Optional.empty()))
+                .mcpServer(new McpServer.Local("catalog", "/usr/local/bin/catalog", List.of("--stdio"), Map.of("CATALOG_TOKEN", "env-secret")))
+                .build();
+        try (Agent agent = Antigravity.builder().executable(fakeCli()).stateDirectory(folder.resolve("state")).apiKey(() -> "fixture-key-first").build();
+                Session session = agent.startSession(options)) {
+            assertThat(session.run(Input.text("mcp-servers"))).isInstanceOf(TurnResult.Completed.class);
+        }
     }
 
     @Test
