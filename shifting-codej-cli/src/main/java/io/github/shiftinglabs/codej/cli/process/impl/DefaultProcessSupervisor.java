@@ -282,6 +282,14 @@ public final class DefaultProcessSupervisor
 
     private static Optional<String> readBootSessionId()
     {
+        if (System.getProperty("os.name").equals("Linux")) {
+            try {
+                return validBootSessionId(Files.readString(Path.of("/proc/sys/kernel/random/boot_id")).strip());
+            }
+            catch (IOException failure) {
+                return Optional.empty();
+            }
+        }
         return ShortCommand.run(ImmutableList.of("/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"), Duration.ofSeconds(2))
                 .map(String::strip).flatMap(DefaultProcessSupervisor::validBootSessionId);
     }

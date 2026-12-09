@@ -78,7 +78,7 @@ class TestCodexBinary
         server.createContext("/", exchange -> {
             requests.incrementAndGet();
             try (exchange) {
-                if (!exchange.getRequestURI().getPath().equals("/npm/@openai/codex/-/codex-" + Codex.VERSION + "-darwin-arm64.tgz")) {
+                if (!exchange.getRequestURI().getPath().matches("/npm/@openai/codex/-/codex-\\Q" + Codex.VERSION + "\\E-(darwin|linux)-arm64\\.tgz")) {
                     exchange.sendResponseHeaders(404, -1);
                     return;
                 }
@@ -118,6 +118,23 @@ class TestCodexBinary
         assertThat(binary.install()).isEqualTo(codex);
         assertThat(Files.readString(codex)).isEqualTo("bin/codex of codex");
         assertThat(requests).hasValue(2);
+    }
+
+    @Test
+    void linuxGetsItsOwnPackageWithTheBubblewrapCodexShips()
+            throws IOException
+    {
+        Map<String, String> files = files("codex", CodexBinary.LINUX_FILES);
+        byte[] archive = archive("package/vendor/aarch64-unknown-linux-musl/", files, false, false);
+        responder.set(exchange -> send(exchange, archive));
+        CodexBinary binary = new CodexBinary(cache, URI.create(registry()), "linux-aarch_64", recorded("linux-aarch_64", archive, files),
+                Duration.ofSeconds(10), Duration.ofMinutes(1));
+
+        assertThat(binary.address()).isEqualTo(URI.create(registry() + "@openai/codex/-/codex-" + Codex.VERSION + "-linux-arm64.tgz"));
+        Path codex = binary.install();
+
+        assertThat(codex).hasContent("bin/codex of codex");
+        assertThat(codex.resolveSibling("../codex-resources/bwrap").normalize()).hasContent("codex-resources/bwrap of codex").isExecutable();
     }
 
     @Test
@@ -375,11 +392,16 @@ class TestCodexBinary
         }
     }
 
-    /** The four files Codex runs from, with contents that name {@code release}. */
+    /** The four files Codex runs from on a Mac, with contents that name {@code release}. */
     private static Map<String, String> files(String release)
     {
+        return files(release, CodexBinary.FILES);
+    }
+
+    private static Map<String, String> files(String release, List<String> names)
+    {
         Map<String, String> files = new LinkedHashMap<>();
-        for (String file : CodexBinary.FILES) {
+        for (String file : names) {
             files.put(file, file + " of " + release);
         }
         return files;
@@ -388,9 +410,14 @@ class TestCodexBinary
     /** What this library would record for a package: its npm integrity and each of {@code files}' SHA-256. */
     private static Map<String, String> recorded(byte[] archive, Map<String, String> files)
     {
+        return recorded(CLASSIFIER, archive, files);
+    }
+
+    private static Map<String, String> recorded(String classifier, byte[] archive, Map<String, String> files)
+    {
         ImmutableMap.Builder<String, String> recorded = ImmutableMap.builder();
-        recorded.put(CLASSIFIER + "/archive", "sha512-" + Base64.getEncoder().encodeToString(Hashing.sha512().hashBytes(archive).asBytes()));
-        files.forEach((file, text) -> recorded.put(CLASSIFIER + "/" + file, Hashing.sha256().hashString(text, StandardCharsets.UTF_8).toString()));
+        recorded.put(classifier + "/archive", "sha512-" + Base64.getEncoder().encodeToString(Hashing.sha512().hashBytes(archive).asBytes()));
+        files.forEach((file, text) -> recorded.put(classifier + "/" + file, Hashing.sha256().hashString(text, StandardCharsets.UTF_8).toString()));
         return recorded.buildOrThrow();
     }
 
@@ -401,21 +428,27 @@ class TestCodexBinary
     private static byte[] archive(Map<String, String> files, boolean linked, boolean pax)
             throws IOException
     {
+        return archive(ROOT, files, linked, pax);
+    }
+
+    private static byte[] archive(String root, Map<String, String> files, boolean linked, boolean pax)
+            throws IOException
+    {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (GZIPOutputStream gzip = new GZIPOutputStream(bytes)) {
             entry(gzip, "package/package.json", "{\"name\":\"@openai/codex\"}".getBytes(StandardCharsets.UTF_8), '0');
-            entry(gzip, ROOT + "codex-resources/voice.bin", new byte[700], '0');
+            entry(gzip, root + "codex-resources/voice.bin", new byte[700], '0');
             for (Map.Entry<String, String> file : files.entrySet()) {
                 byte[] content = file.getValue().getBytes(StandardCharsets.UTF_8);
                 if (linked && file.getKey().equals("bin/codex")) {
-                    entry(gzip, ROOT + file.getKey(), new byte[0], '2');
+                    entry(gzip, root + file.getKey(), new byte[0], '2');
                 }
                 else if (pax && file.getKey().equals("codex-path/rg")) {
-                    entry(gzip, "PaxHeader/rg", paxPath(ROOT + file.getKey()), 'x');
+                    entry(gzip, "PaxHeader/rg", paxPath(root + file.getKey()), 'x');
                     entry(gzip, "rg-truncated-name", content, '0');
                 }
                 else {
-                    entry(gzip, ROOT + file.getKey(), content, '0');
+                    entry(gzip, root + file.getKey(), content, '0');
                 }
             }
             gzip.write(new byte[1024]);

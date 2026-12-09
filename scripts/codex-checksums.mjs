@@ -13,31 +13,31 @@
  * limitations under the License.
  */
 
-// Prints what the agent SDK records for one macOS architecture's pinned Codex: the npm package's integrity, which codej
-// checks a download against, then the SHA-256 of each file codej takes from it.
+// Prints what the agent SDK records for one platform's pinned Codex: the npm package's integrity, which codej checks a
+// download against, then the SHA-256 of each file codej takes from it.
 //
-//   node scripts/codex-checksums.mjs --arch arm64|x64
+//   node scripts/codex-checksums.mjs --platform darwin-arm64|darwin-x64|linux-arm64|linux-x64
 
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { ARCHITECTURES, FILES, checkLayout, download, sha256 } from "./codex-release.mjs";
+import { PLATFORMS, checkLayout, download, sha256 } from "./codex-release.mjs";
 
-const { values } = parseArgs({ options: { arch: { type: "string" } } });
-const architecture = ARCHITECTURES[values.arch];
-if (!architecture) {
-  console.error("Usage: node scripts/codex-checksums.mjs --arch arm64|x64");
+const { values } = parseArgs({ options: { platform: { type: "string" } } });
+const platform = PLATFORMS[values.platform];
+if (!platform) {
+  console.error(`Usage: node scripts/codex-checksums.mjs --platform ${Object.keys(PLATFORMS).join("|")}`);
   process.exit(2);
 }
 
 const work = mkdtempSync(join(tmpdir(), "codex-checksums-"));
 try {
-  const { vendor, integrity } = await download(values.arch, work);
+  const { vendor, integrity } = await download(values.platform, work);
   checkLayout(vendor);
-  console.log(`${architecture.classifier}/archive=${integrity}`);
-  for (const file of FILES) {
-    console.log(`${architecture.classifier}/${file}=${sha256(join(vendor, file))}`);
+  console.log(`${platform.classifier}/archive=${integrity}`);
+  for (const file of platform.files) {
+    console.log(`${platform.classifier}/${file}=${sha256(join(vendor, file))}`);
   }
 }
 finally {

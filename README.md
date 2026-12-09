@@ -15,7 +15,10 @@ Both use the shared API engine and keep conversation replay locally.
 ## Requirements
 
 - Java 25 or newer, the current LTS release.
-- macOS 14 or newer on Apple silicon. Intel Macs and Linux are planned.
+- macOS 14 or newer on Apple silicon, or Linux on arm64 or x86_64. Intel Macs are planned.
+- On Linux: bubblewrap at `/usr/bin/bwrap` for Claude's status checks and sandbox (Claude's sandbox
+  also needs `socat`), and `jq` at `/usr/bin/jq` for review sessions. In a container, run an init
+  process (`docker run --init`) so the processes the SDK stops are reaped. Antigravity runs only on macOS.
 - Codex: nothing to install. The first time you build a Codex agent, the SDK downloads Codex
   0.174.0, the release it's tested against, from OpenAI's npm package: about 150 MB, exactly as
   OpenAI built and signed it. To run your own Codex instead, pass `Codex.builder().executable(path)`.
@@ -60,7 +63,7 @@ java -Dcodej.codex.registry=https://artifactory.example.com/artifactory/api/npm/
 ```
 
 The SDK then downloads `<mirror>/@openai/codex/-/codex-0.174.0-darwin-arm64.tgz` from the mirror only,
-with the same checks. To see whether your mirror has it:
+with the same checks; on Linux, `codex-0.174.0-linux-arm64.tgz` or `codex-0.174.0-linux-x64.tgz`. To see whether your mirror has it:
 
 ```bash
 curl -I https://artifactory.example.com/artifactory/api/npm/npm-remote/@openai/codex/-/codex-0.174.0-darwin-arm64.tgz

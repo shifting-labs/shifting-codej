@@ -31,7 +31,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.zip.GZIPInputStream;
 
-import static io.github.shiftinglabs.codej.sdk.impl.CodexBinary.FILES;
 import static java.lang.Math.toIntExact;
 
 /** Extracts and verifies the files Codex needs from its pinned npm package. */
@@ -39,11 +38,11 @@ final class CodexPackage
 {
     private CodexPackage() {}
 
-    /** Takes the four files from the npm package, which keeps them under {@code package/vendor/<target>/}. */
-    static void extract(Path archive, Path image, List<String> expected, boolean arm)
+    /** Takes the files from the npm package, which keeps them under {@code package/vendor/<target>/}. */
+    static void extract(Path archive, Path image, String target, List<String> files, List<String> expected)
             throws IOException
     {
-        String root = "package/vendor/" + (arm ? "aarch64-apple-darwin" : "x86_64-apple-darwin") + "/";
+        String root = "package/vendor/" + target + "/";
         Set<String> found = new HashSet<>();
         try (InputStream tar = new GZIPInputStream(new BufferedInputStream(Files.newInputStream(archive)))) {
             byte[] header = new byte[512];
@@ -65,12 +64,12 @@ final class CodexPackage
                     tar.skipNBytes(padding(size));
                     continue;
                 }
-                int index = name.startsWith(root) ? FILES.indexOf(name.substring(root.length())) : -1;
+                int index = name.startsWith(root) ? files.indexOf(name.substring(root.length())) : -1;
                 if (index < 0) {
                     tar.skipNBytes(size + padding(size));
                     continue;
                 }
-                String file = FILES.get(index);
+                String file = files.get(index);
                 if ((type != '0' && type != '\0') || !found.add(file)) {
                     throw new AgentException("The Codex package's " + file + " is not one regular file");
                 }
@@ -88,8 +87,8 @@ final class CodexPackage
                 }
             }
         }
-        if (found.size() != FILES.size()) {
-            throw new AgentException("The Codex package has no " + FILES.stream().filter(file -> !found.contains(file)).findFirst().orElseThrow());
+        if (found.size() != files.size()) {
+            throw new AgentException("The Codex package has no " + files.stream().filter(file -> !found.contains(file)).findFirst().orElseThrow());
         }
     }
 

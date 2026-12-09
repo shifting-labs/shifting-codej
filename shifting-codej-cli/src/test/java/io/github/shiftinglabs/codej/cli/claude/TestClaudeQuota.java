@@ -28,6 +28,8 @@ import io.github.shiftinglabs.codej.cli.process.ProcessSpec;
 import io.github.shiftinglabs.codej.cli.process.ProcessStream;
 import io.github.shiftinglabs.codej.cli.process.ProcessSupervisor;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
@@ -102,6 +104,7 @@ class TestClaudeQuota
     }
 
     @Test
+    @EnabledOnOs(OS.MAC)
     void cachedUsageDoesNotCloseInputBeforeTheRefreshedCredentialIsSaved()
             throws Exception
     {
@@ -118,6 +121,7 @@ class TestClaudeQuota
     }
 
     @Test
+    @EnabledOnOs(OS.MAC)
     void unreadableCredentialStatusNeverCancelsARefreshInFlight()
             throws Exception
     {
@@ -133,6 +137,21 @@ class TestClaudeQuota
     }
 
     @Test
+    @EnabledOnOs(OS.LINUX)
+    void linuxReadsTheCliFileWithoutAKeychain()
+            throws Exception
+    {
+        ProbeProcess process = new ProbeProcess();
+        Files.writeString(home.resolve(".credentials.json"), "{\"claudeAiOauth\":{\"refreshToken\":\"fabricated-token\",\"expiresAt\":0}}");
+        assertThat(ClaudeCredentialRefresh.pending(process, spec(), mapper)).isTrue();
+        Files.writeString(home.resolve(".credentials.json"), "{\"claudeAiOauth\":{\"refreshToken\":\"fabricated-token\",\"expiresAt\":"
+                + Instant.now().plus(Duration.ofHours(8)).toEpochMilli() + "}}");
+        assertThat(ClaudeCredentialRefresh.pending(process, spec(), mapper)).isFalse();
+        assertThat(process.credentialRead.getCount()).as("no Keychain read").isEqualTo(1);
+    }
+
+    @Test
+    @EnabledOnOs(OS.MAC)
     void waitsForTheCliFallbackFileAndActiveRefreshLock()
             throws Exception
     {

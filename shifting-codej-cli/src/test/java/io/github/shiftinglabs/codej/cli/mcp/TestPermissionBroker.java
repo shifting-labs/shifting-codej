@@ -434,7 +434,7 @@ class TestPermissionBroker
     }
 
     @Test
-    @EnabledOnOs(OS.MAC)
+    @EnabledOnOs({OS.MAC, OS.LINUX})
     void rootOnlyTaskToolsAreRootBoundOnBothProvidersWithoutRestrictingOrdinaryDevelopmentTools()
             throws Exception
     {
@@ -1139,7 +1139,7 @@ class TestPermissionBroker
     }
 
     @Test
-    @EnabledOnOs(OS.MAC)
+    @EnabledOnOs({OS.MAC, OS.LINUX})
     void reviewChildGateKeepsWriteToolsWithTheRootAgent()
             throws Exception
     {

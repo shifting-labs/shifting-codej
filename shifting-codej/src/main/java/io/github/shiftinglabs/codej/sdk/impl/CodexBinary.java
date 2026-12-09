@@ -46,6 +46,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
@@ -58,9 +59,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import static java.util.Objects.requireNonNull;
 
 /**
- * The pinned Codex for this Mac: OpenAI's npm package for {@link Codex#VERSION}, downloaded once into a cache folder named by its
- * version and checksums. The download must match the SHA-512 this library records before it is opened; only the four files Codex
- * needs are taken from it, and each must match its recorded SHA-256 before Codex runs from there.
+ * The pinned Codex for this system: OpenAI's npm package for {@link Codex#VERSION}, downloaded once into a cache folder named by its
+ * version and checksums. The download must match the SHA-512 this library records before it is opened; only the files Codex needs
+ * are taken from it, and each must match its recorded SHA-256 before Codex runs from there.
  */
 final class CodexBinary
 {
@@ -69,6 +70,8 @@ final class CodexBinary
     static final URI PUBLIC_REGISTRY = URI.create("https://registry.npmjs.org/");
     /** The launcher reads its layout from {@code codex-package.json}: the binaries in {@code bin}, ripgrep in {@code codex-path}. */
     static final List<String> FILES = ImmutableList.of("codex-package.json", "bin/codex", "bin/codex-code-mode-host", "codex-path/rg");
+    /** On Linux, Codex's sandbox runs the bubblewrap it ships in {@code codex-resources}. */
+    static final List<String> LINUX_FILES = ImmutableList.<String>builder().addAll(FILES).add("codex-resources/bwrap").build();
     private static final Log log = Log.of(CodexBinary.class);
     private static final Path CACHE = Path.of(System.getProperty("user.home"), "Library", "Caches", "shifting-codej", "codex");
     private static final String USED = ".last-used";
@@ -92,7 +95,7 @@ final class CodexBinary
         this.limit = requireNonNull(limit, "limit is null");
     }
 
-    /** This Mac's Codex, from the registry the system property or environment names, else public npm. */
+    /** This system's Codex, from the registry the system property or environment names, else public npm. */
     static CodexBinary standard()
     {
         return new CodexBinary(CACHE, registry(Optional.ofNullable(System.getProperty(REGISTRY_PROPERTY)), Optional.ofNullable(System.getenv(REGISTRY_VARIABLE))),
@@ -114,45 +117,49 @@ final class CodexBinary
         return uri;
     }
 
+    /** The system as Maven's os-maven-plugin names it, such as {@code osx-aarch_64} or {@code linux-x86_64}. */
     static String classifier()
     {
-        return System.getProperty("os.arch").equals("aarch64") ? "osx-aarch_64" : "osx-x86_64";
+        String system = System.getProperty("os.name");
+        return (system.equals("Linux") ? "linux" : system.startsWith("Mac") ? "osx" : system.toLowerCase(Locale.ROOT).replace(' ', '_'))
+                + (System.getProperty("os.arch").equals("aarch64") ? "-aarch_64" : "-x86_64");
     }
 
-    /** Where this Mac's package is: npm's tarball path under the registry. */
+    /** Where this system's package is: npm's tarball path under the registry. */
     URI address()
     {
-        return registry.resolve("@openai/codex/-/codex-" + Codex.VERSION + "-darwin-" + (arm() ? "arm64" : "x64") + ".tgz");
+        return registry.resolve("@openai/codex/-/codex-" + Codex.VERSION + "-" + (linux() ? "linux-" : "darwin-") + (arm() ? "arm64" : "x64") + ".tgz");
     }
 
     /**
      * Returns the Codex executable, downloading it first when the cache does not hold this release.
      *
-     * @throws AgentException when this Mac has no recorded release, or the download fails or is not the recorded package
+     * @throws AgentException when this system has no recorded release, or the download fails or is not the recorded package
      */
     Path install()
     {
-        if (!FILES.stream().allMatch(file -> recorded.containsKey(classifier + "/" + file)) || !recorded.containsKey(classifier + "/archive")) {
+        List<String> files = files();
+        if (!files.stream().allMatch(file -> recorded.containsKey(classifier + "/" + file)) || !recorded.containsKey(classifier + "/archive")) {
             throw new AgentException("This library records no Codex " + Codex.VERSION + " for " + classifier + "; set Codex.builder().executable(path)");
         }
-        List<String> expected = FILES.stream().map(file -> recorded.get(classifier + "/" + file)).collect(ImmutableList.toImmutableList());
+        List<String> expected = files.stream().map(file -> recorded.get(classifier + "/" + file)).collect(ImmutableList.toImmutableList());
         String folder = Codex.VERSION + "-" + Hashing.sha256().hashString(String.join("\n", expected), StandardCharsets.UTF_8).toString().substring(0, 12);
         Path target = cache.resolve(folder);
         try {
-            if (!matches(target, expected)) {
+            if (!matches(target, files, expected)) {
                 Files.createDirectories(cache);
                 Path work = Files.createTempDirectory(cache, folder + "-");
                 try {
                     Path archive = work.resolve("package.tgz");
                     download(archive);
                     Path image = work.resolve("codex");
-                    CodexPackage.extract(archive, image, expected, arm());
-                    replace(image, target, expected);
+                    CodexPackage.extract(archive, image, (arm() ? "aarch64" : "x86_64") + (linux() ? "-unknown-linux-musl" : "-apple-darwin"), files, expected);
+                    replace(image, target, files, expected);
                 }
                 finally {
                     MoreFiles.deleteRecursively(work, RecursiveDeleteOption.ALLOW_INSECURE);
                 }
-                if (!matches(target, expected)) {
+                if (!matches(target, files, expected)) {
                     throw new AgentException("The downloaded Codex " + Codex.VERSION + " in " + target + " does not match its checksums");
                 }
             }
@@ -285,11 +292,11 @@ final class CodexBinary
      * Another program may download the same release at once. A good folder that landed first is kept, since that program may already
      * run Codex from it; only a damaged one is replaced.
      */
-    private static void replace(Path image, Path target, List<String> expected)
+    private static void replace(Path image, Path target, List<String> files, List<String> expected)
             throws IOException
     {
         if (Files.exists(target)) {
-            if (matches(target, expected)) {
+            if (matches(target, files, expected)) {
                 return;
             }
             MoreFiles.deleteRecursively(target, RecursiveDeleteOption.ALLOW_INSECURE);
@@ -300,17 +307,17 @@ final class CodexBinary
         catch (FileSystemException collided) {
             // A rename onto the other program's folder fails, as "directory not empty" on macOS; that folder stays, and ours is
             // deleted with the download.
-            if (!matches(target, expected)) {
+            if (!matches(target, files, expected)) {
                 throw collided;
             }
         }
     }
 
-    private static boolean matches(Path folder, List<String> expected)
+    private static boolean matches(Path folder, List<String> files, List<String> expected)
             throws IOException
     {
-        for (int index = 0; index < FILES.size(); index++) {
-            Path file = folder.resolve(FILES.get(index));
+        for (int index = 0; index < files.size(); index++) {
+            Path file = folder.resolve(files.get(index));
             if (!Files.isRegularFile(file) || !MoreFiles.asByteSource(file).hash(Hashing.sha256()).toString().equals(expected.get(index))) {
                 return false;
             }
@@ -318,9 +325,19 @@ final class CodexBinary
         return true;
     }
 
+    private List<String> files()
+    {
+        return linux() ? LINUX_FILES : FILES;
+    }
+
+    private boolean linux()
+    {
+        return classifier.startsWith("linux-");
+    }
+
     private boolean arm()
     {
-        return classifier.equals("osx-aarch_64");
+        return classifier.endsWith("-aarch_64");
     }
 
     private static DownloadFailure unavailable(URI address, String reason)
