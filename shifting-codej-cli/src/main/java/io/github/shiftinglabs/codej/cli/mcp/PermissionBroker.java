@@ -149,7 +149,8 @@ public final class PermissionBroker
 
     /**
      * Registers the session's tools as {@link #register(String, Path, Path, Path, AgentPermissionScope, AgentApprovalHandler, SecretRedactor, Map, List)}
-     * does, and adds {@code mcpServers} beside them in Claude's configuration. Claude's own permission mode decides calls to their tools.
+     * does, and adds {@code mcpServers} beside them in Claude's configuration. Claude's own permission mode decides calls to their tools,
+     * apart from the tools a server denies, which Claude's settings deny.
      */
     public McpRegistration register(
             String taskId, Path worktree, Path runtimeDirectory, Path providerDirectory, AgentPermissionScope scope,
@@ -192,7 +193,7 @@ public final class PermissionBroker
                 writeOwnerOnly(childGateFile, childGateScript(context));
                 Files.setPosixFilePermissions(childGateFile, PosixFilePermissions.fromString("rwx------"));
             }
-            writeOwnerOnly(settingsFile, sandbox.settings(context.scope(), runtimeDirectory.toRealPath(), worktree, environment, childGate));
+            writeOwnerOnly(settingsFile, sandbox.settings(context.scope(), runtimeDirectory.toRealPath(), worktree, environment, childGate, mcpServers));
             List<ToolDefinition> exposed = exposedTools(context);
             List<String> toolNames = exposed.stream()
                     .map(ToolDefinition::name)

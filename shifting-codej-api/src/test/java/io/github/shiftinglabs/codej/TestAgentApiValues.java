@@ -101,6 +101,28 @@ class TestAgentApiValues
     }
 
     @Test
+    void mcpServersDenyOnlyToolsClaudeCanName()
+    {
+        McpServer docs = new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp"), ImmutableMap.of("X-Api-Key", "secret"),
+                Optional.of("client"), Optional.of(5555));
+        McpServer data = new McpServer.Local("data", "/usr/local/bin/catalog", ImmutableList.of("--stdio"));
+        List<String> denied = new ArrayList<>(ImmutableList.of("send_message", "send-draft"));
+
+        McpServer readOnlyDocs = docs.withDeniedTools(denied);
+        denied.clear();
+
+        assertThat(docs.deniedTools()).isEmpty();
+        assertThat(data.deniedTools()).isEmpty();
+        assertThat(readOnlyDocs).isEqualTo(new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp"), ImmutableMap.of("X-Api-Key", "secret"),
+                Optional.of("client"), Optional.of(5555), ImmutableList.of("send_message", "send-draft")));
+        assertThat(readOnlyDocs.withDeniedTools(ImmutableList.of())).isEqualTo(docs);
+        assertThat(data.withDeniedTools(ImmutableList.of("drop")).deniedTools()).containsExactly("drop");
+        assertThatThrownBy(() -> docs.withDeniedTools(ImmutableList.of("send.message"))).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("send.message");
+        assertThatThrownBy(() -> data.withDeniedTools(ImmutableList.of(""))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> data.withDeniedTools(ImmutableList.of("x".repeat(129)))).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void mcpServerStatusesCopyTheirToolsAndNameAnUnknownServer()
     {
         List<String> tools = new ArrayList<>(ImmutableList.of("search"));

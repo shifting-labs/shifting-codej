@@ -3115,6 +3115,9 @@ class TestApiAgentDriver
             assertThatThrownBy(() -> driver.validate(mcpContext(Optional.empty(), List.of(fake, browser))))
                     .isInstanceOf(AgentUnavailableException.class)
                     .hasMessage("MCP server docs signs in through a browser, which the API engine cannot do; give it a token in a header or run it as a local command");
+            assertThatThrownBy(() -> driver.validate(mcpContext(Optional.empty(), List.of(fake.withDeniedTools(List.of("hang"))))))
+                    .isInstanceOf(AgentUnavailableException.class)
+                    .hasMessage("The API engine cannot keep MCP server fake's tools from the agent");
             assertThatThrownBy(() -> driver.open(mcpContext(Optional.empty(), List.of(locked)), event -> {}))
                     .isInstanceOf(AgentUnavailableException.class)
                     .hasMessage("MCP server locked needs a sign-in, which the API engine cannot do; give it a token in a header");

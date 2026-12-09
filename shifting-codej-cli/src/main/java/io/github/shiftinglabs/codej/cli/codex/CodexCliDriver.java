@@ -825,6 +825,9 @@ public final class CodexCliDriver
             // A thread saved before root tools existed cannot gain them; its root-only tools stay on MCP, safe only without children.
             childProfile = CodexLaunchProfile.ChildProfile.NONE;
         }
+        context.mcpServers().stream().filter(server -> !server.deniedTools().isEmpty()).findFirst().ifPresent(server -> {
+            throw new AgentUnavailableException("Codex cannot keep MCP server " + server.name() + "'s tools from the agent");
+        });
         ClientLaunch launch;
         Optional<PermissionBroker.CodexRootTools> guardedReviewTools;
         try {

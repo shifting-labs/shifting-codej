@@ -209,6 +209,13 @@ final class ReadmeExamples
         claude.mcpSignOut(docs);
     }
 
+    static McpServer readOnlyChat()
+    {
+        McpServer chat = new McpServer.Remote("chat", URI.create("https://mcp.example.com/mcp"))
+                .withDeniedTools(List.of("send_message", "schedule_message"));
+        return chat;
+    }
+
     static Session apiMcpServers(Agent api, Path workDir, String docsToken, ApprovalHandler approvals)
     {
         Session session = api.startSession(SessionOptions.in(workDir)
