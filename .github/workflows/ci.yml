@@ -54,6 +54,10 @@ jobs:
           distribution: temurin
           java-version: "25"
           cache: maven
+      - name: Install bubblewrap and let it make user namespaces, as Claude's sandbox needs on Linux
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run the process, Git write and sandbox settings tests on a Linux host
         run: |
           mvn -B -pl shifting-codej-cli -am -Dsurefire.failIfNoSpecifiedTests=false \
