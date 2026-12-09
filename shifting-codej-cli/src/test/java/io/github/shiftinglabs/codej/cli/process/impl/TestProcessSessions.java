@@ -14,10 +14,16 @@
 package io.github.shiftinglabs.codej.cli.process.impl;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.OptionalLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class TestProcessSessions
 {
@@ -29,5 +35,16 @@ class TestProcessSessions
         assertThat(ProcessSessions.members(session).orElseThrow()).contains(pid);
         assertThat(ProcessSessions.members(session, ignored -> OptionalLong.empty())).isEmpty();
         assertThat(ProcessSessions.sessionOf(Long.MAX_VALUE)).isEmpty();
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void readsALinuxKernelThreadAsSessionZero()
+            throws IOException
+    {
+        // kthreadd is pid 2 on a Linux host; a container's process list does not show it.
+        Path kthreadd = Path.of("/proc/2/comm");
+        assumeTrue(Files.exists(kthreadd) && Files.readString(kthreadd).strip().equals("kthreadd"));
+        assertThat(ProcessSessions.sessionOf(2)).hasValue(0);
     }
 }
