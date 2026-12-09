@@ -62,6 +62,7 @@ import io.github.shiftinglabs.codej.cli.process.ProcessStream;
 import io.github.shiftinglabs.codej.cli.process.ProcessSupervisor;
 import io.github.shiftinglabs.codej.cli.process.impl.DefaultProcessSupervisor;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -98,6 +99,10 @@ class TestClaudeCliDriver
     private static final String DEVELOPMENT_SANDBOX = PermissionBroker.sandboxInstruction(
             TaskScopes.of(AgentPermissionPolicy.AUTO, SessionAccess.FULL, false, false));
     private static final String TASK_CONTEXT = "This task continues the existing pull request owner/repo#7.";
+    /** Readiness checks run without the network: Seatbelt on macOS, a network namespace of their own on Linux. */
+    private static final String[] OFFLINE = OS.LINUX.isCurrentOs()
+            ? new String[] {"/usr/bin/bwrap", "--dev-bind", "/", "/", "--unshare-net", "--die-with-parent", "--"}
+            : new String[] {"/usr/bin/sandbox-exec", "-p", "(version 1) (allow default) (deny network*)"};
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final ScriptedProcessSupervisor supervisor = new ScriptedProcessSupervisor();
     private final List<ProviderAgentEvent> events = new CopyOnWriteArrayList<>();
@@ -938,7 +943,7 @@ class TestClaudeCliDriver
         try (ClaudeCliDriver driver = driver(supervisor)) {
             assertThat(driver.probe().readiness()).isEqualTo(AgentProviderStatus.Readiness.READY);
             assertThat(supervisor.specs).isNotEmpty().allSatisfy(spec -> assertThat(spec.argv())
-                    .startsWith("/usr/bin/sandbox-exec", "-p", "(version 1) (allow default) (deny network*)", "/fake/claude"));
+                    .startsWith(OFFLINE).contains("/fake/claude"));
         }
     }
 
@@ -1111,7 +1116,7 @@ class TestClaudeCliDriver
                         .containsEntry("JAVA_HOME", System.getProperty("java.home"))
                         .doesNotContainKeys("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL"));
                 assertThat(supervisor.specs).filteredOn(spec -> spec.argv().contains("status"))
-                        .allSatisfy(spec -> assertThat(spec.argv()).startsWith("/usr/bin/sandbox-exec", "-p", "(version 1) (allow default) (deny network*)"));
+                        .allSatisfy(spec -> assertThat(spec.argv()).startsWith(OFFLINE));
                 for (String content : supervisor.sandboxSettings) {
                     JsonNode settings = objectMapper.readTree(content);
                     assertThat(settings.path("sandbox").path("filesystem").path("allowWrite"))

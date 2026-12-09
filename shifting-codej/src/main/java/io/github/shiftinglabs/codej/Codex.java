@@ -230,7 +230,7 @@ public final class Codex
         }
 
         /**
-         * Builds the agent. Starts no process. Without {@link #executable(Path)}, the first build on this Mac downloads OpenAI's
+         * Builds the agent. Starts no process. Without {@link #executable(Path)}, the first build on this system downloads OpenAI's
          * Codex {@link #VERSION}, about 150 MB, from npm: from {@code https://registry.npmjs.org/}, or from the mirror the system
          * property {@code codej.codex.registry} or the environment variable {@code CODEJ_CODEX_REGISTRY} names. The download must
          * match the SHA-512 and file checksums this library records. It is kept in {@code ~/Library/Caches/shifting-codej/codex},

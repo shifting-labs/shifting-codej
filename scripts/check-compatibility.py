@@ -19,11 +19,13 @@ PREFIX = "io/github/shiftinglabs/codej/"
 CHECKSUMS = PREFIX + "sdk/impl/codex-checksums.properties"
 BASE_VERSION = "0.164.0-1"
 BASE_CODEX_VERSION = "0.164.0"
-# Only reviewed runtime pins may change the version constant and download resource.
+# Only reviewed runtime pins may change the version constant and download resource. A release that records more platforms
+# of the same Codex adds its digest.
 CODEX_CHECKSUMS = {
-    "0.164.0": "3efc76605c40eb62fc34a805658319fba9448d85862fb08616bb0b1d2bc8cdc7",
-    "0.169.0": "0203a6692384a97dded1cc1267553c42c3d15ad040e4df0d7d7f5362d15182ce",
-    "0.174.0": "0d9b4bfacd90888016c9a4431e9c20048952bef6d2b03f65f6b5a241237715b4",
+    "0.164.0": {"3efc76605c40eb62fc34a805658319fba9448d85862fb08616bb0b1d2bc8cdc7"},
+    "0.169.0": {"0203a6692384a97dded1cc1267553c42c3d15ad040e4df0d7d7f5362d15182ce"},
+    "0.174.0": {"0d9b4bfacd90888016c9a4431e9c20048952bef6d2b03f65f6b5a241237715b4",
+                "ffa70c060b600b316ab8780abb2ee0331844276958f7d9478a495570bcb29090"},
 }
 
 
@@ -199,7 +201,7 @@ def codex_version(jar):
 
 def check_codex_checksums(data, version):
     digest = hashlib.sha256(data).hexdigest()
-    if digest != CODEX_CHECKSUMS.get(version):
+    if digest not in CODEX_CHECKSUMS.get(version, set()):
         raise RuntimeError(f"Codex {version} checksum resource does not match the reviewed pin")
     return digest
 

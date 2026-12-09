@@ -216,8 +216,8 @@ a note in the release notes.
 Following every Codex release is not required; a bump is made when it is worth it.
 
 1. Update `Codex.VERSION` in `shifting-codej/src/main/java/io/github/shiftinglabs/codej/Codex.java`.
-2. Run `node scripts/codex-checksums.mjs --arch arm64`. It downloads OpenAI's npm package, checks
-   npm's integrity, and prints the lines for
+2. Run `node scripts/codex-checksums.mjs --platform <platform>` for `darwin-arm64`, `linux-arm64` and
+   `linux-x64`. It downloads OpenAI's npm package, checks npm's integrity, and prints the lines for
    `shifting-codej/src/main/resources/io/github/shiftinglabs/codej/sdk/impl/codex-checksums.properties`.
 3. Re-pin `scripts/codex-app-server-compat.mjs` and regenerate the App Server fixture with
    `node scripts/codex-app-server-compat.mjs --update-bindings`.

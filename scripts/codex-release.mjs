@@ -24,13 +24,18 @@ export const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 const SDK = join(root, "shifting-codej", "src", "main");
 
-export const ARCHITECTURES = {
-  arm64: { triple: "aarch64-apple-darwin", classifier: "osx-aarch_64" },
-  x64: { triple: "x86_64-apple-darwin", classifier: "osx-x86_64" },
-};
-
 // The launcher, its code-mode host and the ripgrep it searches with. The voice resources stay out.
-export const FILES = ["codex-package.json", "bin/codex", "bin/codex-code-mode-host", "codex-path/rg"];
+const FILES = ["codex-package.json", "bin/codex", "bin/codex-code-mode-host", "codex-path/rg"];
+// On Linux, Codex's sandbox runs the bubblewrap it ships.
+const LINUX_FILES = [...FILES, "codex-resources/bwrap"];
+
+// npm's platform suffix for each system the SDK records, with Rust's target name and the SDK's classifier.
+export const PLATFORMS = {
+  "darwin-arm64": { triple: "aarch64-apple-darwin", classifier: "osx-aarch_64", files: FILES },
+  "darwin-x64": { triple: "x86_64-apple-darwin", classifier: "osx-x86_64", files: FILES },
+  "linux-arm64": { triple: "aarch64-unknown-linux-musl", classifier: "linux-aarch_64", files: LINUX_FILES },
+  "linux-x64": { triple: "x86_64-unknown-linux-musl", classifier: "linux-x86_64", files: LINUX_FILES },
+};
 
 /** Codex.VERSION, the one release the SDK runs. */
 export function version() {
@@ -42,7 +47,7 @@ export function version() {
   return match[1];
 }
 
-/** The SHA-256 the SDK records for each file of one architecture; empty when it records none yet. */
+/** The SHA-256 the SDK records for each file of one platform; empty when it records none yet. */
 export function checksums(classifier) {
   const recorded = readFileSync(join(SDK, "resources", "io", "github", "shiftinglabs", "codej", "sdk", "impl", "codex-checksums.properties"), "utf8");
   const found = new Map();
@@ -59,10 +64,10 @@ export function sha256(file) {
   return createHash("sha256").update(readFileSync(file)).digest("hex");
 }
 
-/** Downloads OpenAI's npm package for one architecture into {@code work}, checks npm's checksum, and returns its vendor folder and integrity. */
-export async function download(architecture, work) {
+/** Downloads OpenAI's npm package for one platform into {@code work}, checks npm's checksum, and returns its vendor folder and integrity. */
+export async function download(platform, work) {
   const release = version();
-  const metadata = await json(`https://registry.npmjs.org/@openai/codex/${release}-darwin-${architecture}`);
+  const metadata = await json(`https://registry.npmjs.org/@openai/codex/${release}-${platform}`);
   const tarball = Buffer.from(await (await checked(fetch(metadata.dist.tarball))).arrayBuffer());
   const [algorithm, expected] = metadata.dist.integrity.split(/-(.*)/s);
   const actual = createHash(algorithm).update(tarball).digest("base64");
@@ -71,7 +76,7 @@ export async function download(architecture, work) {
   }
   writeFileSync(join(work, "package.tgz"), tarball);
   run("tar", ["-xzf", join(work, "package.tgz"), "-C", work]);
-  return { vendor: join(work, "package", "vendor", ARCHITECTURES[architecture].triple), integrity: metadata.dist.integrity };
+  return { vendor: join(work, "package", "vendor", PLATFORMS[platform].triple), integrity: metadata.dist.integrity };
 }
 
 /** Checks that {@code vendor} is Codex's own layout for the pinned release. */

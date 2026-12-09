@@ -116,6 +116,11 @@ public final class ClaudeCliDriver
     private static final Version STEERING_VERSION = Version.parse("2.1.295");
     private static final Duration INPUT_TIMEOUT = Duration.ofSeconds(30);
     private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(10);
+    /** Even auth status can rotate a token and exit before saving it. Read-only probes must never reach the network. */
+    private static final List<String> OFFLINE = System.getProperty("os.name").equals("Linux")
+            // Claude's own sandbox needs bubblewrap on Linux; a network namespace of its own has no route out.
+            ? ImmutableList.of("/usr/bin/bwrap", "--dev-bind", "/", "/", "--unshare-net", "--die-with-parent", "--")
+            : ImmutableList.of("/usr/bin/sandbox-exec", "-p", "(version 1) (allow default) (deny network*)");
     private static final Duration PROCESS_CANCELLATION_GRACE = Duration.ofSeconds(3);
     private static final Duration SESSION_CLOSE_TIMEOUT = Duration.ofSeconds(30);
     private static final int MAX_STDERR_BYTES = 1024 * 1024;
@@ -661,11 +666,7 @@ public final class ClaudeCliDriver
     {
         return ProviderCli.run(supervisor, processSpec(
                 new ProcessOwner(ProcessOwner.Kind.CLI_PROBE, "claude-cli"),
-                // Even auth status can rotate a token and exit before saving it. Read-only probes must never reach the network.
-                ImmutableList.<String>builder()
-                        .add("/usr/bin/sandbox-exec", "-p", "(version 1) (allow default) (deny network*)")
-                        .add(command)
-                        .build(),
+                ImmutableList.<String>builder().addAll(OFFLINE).add(command).build(),
                 environment,
                 Path.of(System.getProperty("user.dir")).toAbsolutePath(),
                 PROBE_TIMEOUT,

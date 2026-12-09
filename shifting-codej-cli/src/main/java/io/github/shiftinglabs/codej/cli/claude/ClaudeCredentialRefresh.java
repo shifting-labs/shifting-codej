@@ -47,6 +47,10 @@ final class ClaudeCredentialRefresh
         if (Files.exists(home.resolve(".oauth_refresh.lock"))) {
             return true;
         }
+        if (System.getProperty("os.name").equals("Linux")) {
+            // Linux has no Keychain; Claude keeps its sign-in in the config folder.
+            return pendingInFile(home, mapper);
+        }
         String account = Optional.ofNullable(probe.environment().get("USER")).filter(value -> !value.isEmpty()).orElse(System.getProperty("user.name"));
         if (!account.matches("[a-zA-Z0-9._-]+")) {
             account = "claude-code-user";
@@ -64,7 +68,12 @@ final class ClaudeCredentialRefresh
         if (result.exitCode() != 44) {
             throw unavailable();
         }
-        // Claude falls back to this file when no Keychain entry is available.
+        // Claude falls back to its file when no Keychain entry is available.
+        return pendingInFile(home, mapper);
+    }
+
+    private static boolean pendingInFile(Path home, ObjectMapper mapper)
+    {
         Path fallback = home.resolve(".credentials.json");
         try {
             if (!Files.exists(fallback)) {
