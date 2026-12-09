@@ -938,6 +938,8 @@ public final class ClaudeCliDriver
             this.mapper = new ClaudeEventMapper(session.redactor, permissions.server(), sessionCost);
             this.reference = new ProviderTurnRef(command.turnId());
             streamingInput = steering && !session.context.restricted();
+            // Another task may have made a branch since the last turn; the sandbox settings name what exists now.
+            session.registration.refreshSettings().run();
             List<AgentAttachment> attachments = attachments(session.context, command.attachments());
             ProcessSpec spec = processSpec(
                     new ProcessOwner(ownerKind(session.context), session.context.restricted() && session.context.access() != SessionAccess.REVIEW_READ_ONLY ? session.context.taskId() : command.turnId()),

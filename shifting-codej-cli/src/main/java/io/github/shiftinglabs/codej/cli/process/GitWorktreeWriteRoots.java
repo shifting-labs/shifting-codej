@@ -19,6 +19,7 @@ import io.github.shiftinglabs.codej.cli.driver.AgentUnavailableException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -55,19 +56,12 @@ public final class GitWorktreeWriteRoots
     {
         requireNonNull(worktree, "worktree is null");
         try {
-            Path cwd = worktree.toRealPath();
-            checkState(Files.isDirectory(cwd), "Agent worktree is not a directory");
-            Path gitFile = cwd.resolve(".git");
-            String pointer = metadata(gitFile);
-            checkState(pointer.startsWith("gitdir: "), "Agent Git writes require a linked worktree .git file");
-            Path gitDirectory = canonicalDirectory(cwd.resolve(pointer.substring("gitdir: ".length())));
-            Path commonDirectory = canonicalDirectory(gitDirectory.resolve(metadata(gitDirectory.resolve("commondir"))));
-            checkState(gitDirectory.getParent().equals(commonDirectory.resolve("worktrees")), "Agent Git directory is outside the common worktrees directory");
-            Path backPointer = gitDirectory.resolve(metadata(gitDirectory.resolve("gitdir")));
-            requireUnlinkedPath(backPointer);
-            checkState(backPointer.toRealPath().equals(gitFile), "Agent Git back-pointer does not match the worktree");
-            String head = metadata(gitDirectory.resolve("HEAD"));
-            Path objects = canonicalDirectory(commonDirectory.resolve("objects"));
+            Linked linked = linked(worktree);
+            Path cwd = linked.cwd();
+            Path gitDirectory = linked.gitDirectory();
+            Path commonDirectory = linked.commonDirectory();
+            Path objects = linked.objects();
+            String head = linked.head();
             if (!head.startsWith("ref: refs/heads/")) {
                 requireRebase(gitDirectory, head);
                 return ImmutableList.of(cwd.toString(), gitDirectory.toString(), objects.toString());
@@ -84,7 +78,9 @@ public final class GitWorktreeWriteRoots
             if (linux) {
                 // Linux's sandboxes grant folders, not single files, and Git replaces a ref by renaming its lock file over it. So the
                 // branch needs a folder of its own, which is granted whole.
-                checkState(ref.split("/").length > 3, "On Linux an agent branch needs a folder of its own, not a place directly in refs/heads: %s", ref);
+                if (ref.split("/").length <= 3) {
+                    throw new AgentUnavailableException("On Linux an agent branch needs a folder of its own, not a place directly in refs/heads: " + ref);
+                }
                 return ImmutableList.of(cwd.toString(), gitDirectory.toString(), objects.toString(), ownFolder(branch).toString(), ownFolder(reflog).toString());
             }
             return ImmutableList.<Path>builder().add(cwd, gitDirectory, objects).addAll(files).build().stream()
@@ -94,6 +90,97 @@ public final class GitWorktreeWriteRoots
             throw new AgentUnavailableException("Agent Git metadata cannot be verified", failure);
         }
     }
+
+    /**
+     * Everything in the worktree's shared Git directory that is not this worktree's: other branches, tags and remote refs, packed
+     * refs, the main checkout's HEAD and index, and the rest. Claude Code opens a linked worktree's whole shared directory to its
+     * sandboxed commands, and its deny rules outrank its allow rules, so each of these is denied by name. Kept: the objects, this
+     * worktree's own Git directory, and, when it commits, its branch and that branch's log, as {@link #writableRoots} grants them.
+     * Only what exists now is listed; a later entry, such as a branch another task makes, is not.
+     */
+    public static List<String> sharedDeniedWrites(Path worktree, boolean commits)
+    {
+        return sharedDeniedWrites(worktree, commits, System.getProperty("os.name").equals("Linux"));
+    }
+
+    static List<String> sharedDeniedWrites(Path worktree, boolean commits, boolean linux)
+    {
+        requireNonNull(worktree, "worktree is null");
+        try {
+            Linked linked = linked(worktree);
+            ImmutableList.Builder<Path> kept = ImmutableList.<Path>builder().add(linked.objects(), linked.gitDirectory());
+            if (commits) {
+                String ref = ownBranch(linked);
+                for (Path path : ImmutableList.of(linked.commonDirectory().resolve(ref), linked.commonDirectory().resolve("logs").resolve(ref))) {
+                    if (linux) {
+                        kept.add(path.getParent());
+                    }
+                    else {
+                        kept.add(path, Path.of(path + ".lock"));
+                    }
+                }
+            }
+            ImmutableList.Builder<String> denied = ImmutableList.builder();
+            deny(linked.commonDirectory(), kept.build(), denied);
+            return denied.build();
+        }
+        catch (IOException failure) {
+            throw new AgentUnavailableException("Agent Git metadata cannot be verified", failure);
+        }
+    }
+
+    /** The branch this worktree writes: the one checked out, or the one a rebase in progress will move. */
+    private static String ownBranch(Linked linked)
+            throws IOException
+    {
+        if (linked.head().startsWith("ref: refs/heads/")) {
+            String ref = linked.head().substring("ref: ".length());
+            checkState(validRef(ref), "Agent branch ref is unsafe");
+            return ref;
+        }
+        requireRebase(linked.gitDirectory(), linked.head());
+        Path merge = linked.gitDirectory().resolve("rebase-merge");
+        return metadata((Files.exists(merge, NOFOLLOW_LINKS) ? merge : linked.gitDirectory().resolve("rebase-apply")).resolve("head-name"));
+    }
+
+    /** Denies each entry under {@code directory} that neither is a kept path nor leads to one. */
+    private static void deny(Path directory, List<Path> kept, ImmutableList.Builder<String> denied)
+            throws IOException
+    {
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory)) {
+            for (Path entry : entries) {
+                if (kept.contains(entry)) {
+                    continue;
+                }
+                List<Path> below = kept.stream().filter(path -> path.startsWith(entry)).toList();
+                if (!below.isEmpty() && Files.isDirectory(entry, NOFOLLOW_LINKS)) {
+                    deny(entry, below, denied);
+                }
+                else {
+                    denied.add(entry.toString());
+                }
+            }
+        }
+    }
+
+    private static Linked linked(Path worktree)
+            throws IOException
+    {
+        Path cwd = worktree.toRealPath();
+        checkState(Files.isDirectory(cwd), "Agent worktree is not a directory");
+        Path gitFile = cwd.resolve(".git");
+        String pointer = metadata(gitFile);
+        checkState(pointer.startsWith("gitdir: "), "Agent Git writes require a linked worktree .git file");
+        Path gitDirectory = canonicalDirectory(cwd.resolve(pointer.substring("gitdir: ".length())));
+        Path commonDirectory = canonicalDirectory(gitDirectory.resolve(metadata(gitDirectory.resolve("commondir"))));
+        checkState(gitDirectory.getParent().equals(commonDirectory.resolve("worktrees")), "Agent Git directory is outside the common worktrees directory");
+        Path backPointer = gitDirectory.resolve(metadata(gitDirectory.resolve("gitdir")));
+        requireUnlinkedPath(backPointer);
+        checkState(backPointer.toRealPath().equals(gitFile), "Agent Git back-pointer does not match the worktree");
+        return new Linked(cwd, gitDirectory, commonDirectory, canonicalDirectory(commonDirectory.resolve("objects")), metadata(gitDirectory.resolve("HEAD")));
+    }
+
+    private record Linked(Path cwd, Path gitDirectory, Path commonDirectory, Path objects, String head) {}
 
     /** The ref's folder, made when missing since a sandbox grants only what exists, and holding no other ref. */
     private static Path ownFolder(Path ref)
@@ -109,7 +196,9 @@ public final class GitWorktreeWriteRoots
                     .sorted()
                     .toList();
         }
-        checkState(others.isEmpty(), "On Linux an agent branch needs a folder of its own; %s also holds %s", folder, others);
+        if (!others.isEmpty()) {
+            throw new AgentUnavailableException("On Linux an agent branch needs a folder of its own; " + folder + " also holds " + others);
+        }
         return folder;
     }
 

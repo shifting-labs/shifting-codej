@@ -44,6 +44,8 @@ public record McpRegistration(
         Optional<String> instruction,
         Optional<Path> configFile,
         Optional<Path> settingsFile,
+        /** Writes the settings file again, so it reflects the repository as it is when a turn starts. */
+        Runnable refreshSettings,
         Predicate<Duration> toolShutdown,
         Runnable release)
         implements AutoCloseable
@@ -57,6 +59,7 @@ public record McpRegistration(
         requireNonNull(instruction, "instruction is null");
         requireNonNull(configFile, "configFile is null");
         requireNonNull(settingsFile, "settingsFile is null");
+        requireNonNull(refreshSettings, "refreshSettings is null");
         requireNonNull(toolShutdown, "toolShutdown is null");
         requireNonNull(release, "release is null");
     }
