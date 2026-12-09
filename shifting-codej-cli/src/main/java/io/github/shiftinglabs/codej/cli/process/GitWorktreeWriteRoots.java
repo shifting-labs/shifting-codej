@@ -22,6 +22,7 @@ import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.stream.Stream;
 
 import static com.google.common.base.Preconditions.checkState;
 import static io.github.shiftinglabs.codej.cli.driver.Checks.isSha;
@@ -29,7 +30,10 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static java.util.Objects.requireNonNull;
 
-/** Writable Git metadata for one linked task worktree, excluding sibling branches and shared configuration. */
+/**
+ * Writable Git metadata for one linked task worktree, excluding sibling branches and shared configuration. On Linux the branch's
+ * folder is granted instead of its file, so the host gives each task's branch a folder of its own.
+ */
 public final class GitWorktreeWriteRoots
 {
     private static final int MAXIMUM_METADATA_BYTES = 4096;
@@ -43,6 +47,11 @@ public final class GitWorktreeWriteRoots
     private GitWorktreeWriteRoots() {}
 
     public static List<String> writableRoots(Path worktree)
+    {
+        return writableRoots(worktree, System.getProperty("os.name").equals("Linux"));
+    }
+
+    static List<String> writableRoots(Path worktree, boolean linux)
     {
         requireNonNull(worktree, "worktree is null");
         try {
@@ -67,18 +76,41 @@ public final class GitWorktreeWriteRoots
             checkState(validRef(ref), "Agent branch ref is unsafe");
             Path branch = commonDirectory.resolve(ref);
             Path reflog = commonDirectory.resolve("logs").resolve(ref);
-            ImmutableList<Path> roots = ImmutableList.of(cwd, gitDirectory, objects, branch, Path.of(branch + ".lock"), reflog, Path.of(reflog + ".lock"));
-            for (Path root : roots) {
-                requireUnlinkedPath(root);
+            ImmutableList<Path> files = ImmutableList.of(branch, Path.of(branch + ".lock"), reflog, Path.of(reflog + ".lock"));
+            for (Path file : files) {
+                requireUnlinkedPath(file);
+                checkState(!Files.exists(file, NOFOLLOW_LINKS) || Files.isRegularFile(file, NOFOLLOW_LINKS), "Agent branch metadata is not a regular file: %s", file);
             }
-            for (Path root : roots.subList(3, roots.size())) {
-                checkState(!Files.exists(root, NOFOLLOW_LINKS) || Files.isRegularFile(root, NOFOLLOW_LINKS), "Agent branch metadata is not a regular file: %s", root);
+            if (linux) {
+                // Linux's sandboxes grant folders, not single files, and Git replaces a ref by renaming its lock file over it. So the
+                // branch needs a folder of its own, which is granted whole.
+                checkState(ref.split("/").length > 3, "On Linux an agent branch needs a folder of its own, not a place directly in refs/heads: %s", ref);
+                return ImmutableList.of(cwd.toString(), gitDirectory.toString(), objects.toString(), ownFolder(branch).toString(), ownFolder(reflog).toString());
             }
-            return roots.stream().map(Path::toString).collect(ImmutableList.toImmutableList());
+            return ImmutableList.<Path>builder().add(cwd, gitDirectory, objects).addAll(files).build().stream()
+                    .map(Path::toString).collect(ImmutableList.toImmutableList());
         }
         catch (IOException failure) {
             throw new AgentUnavailableException("Agent Git metadata cannot be verified", failure);
         }
+    }
+
+    /** The ref's folder, made when missing since a sandbox grants only what exists, and holding no other ref. */
+    private static Path ownFolder(Path ref)
+            throws IOException
+    {
+        Path folder = Files.createDirectories(ref.getParent());
+        String name = ref.getFileName().toString();
+        List<String> others;
+        try (Stream<Path> entries = Files.list(folder)) {
+            // A ref's name never starts with a dot, so a sandbox's own markers there are not refs.
+            others = entries.map(entry -> entry.getFileName().toString())
+                    .filter(entry -> !entry.startsWith(".") && !entry.equals(name) && !entry.equals(name + ".lock"))
+                    .sorted()
+                    .toList();
+        }
+        checkState(others.isEmpty(), "On Linux an agent branch needs a folder of its own; %s also holds %s", folder, others);
+        return folder;
     }
 
     private static void requireRebase(Path gitDirectory, String head)
