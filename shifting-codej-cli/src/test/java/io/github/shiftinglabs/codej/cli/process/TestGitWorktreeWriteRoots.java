@@ -64,6 +64,46 @@ class TestGitWorktreeWriteRoots
     }
 
     @Test
+    void linuxGrantsTheFoldersOfABranchThatHasThemAlone()
+            throws IOException
+    {
+        Files.writeString(gitDirectory.resolve("HEAD"), "ref: refs/heads/codej/task-1/name\n");
+        Files.createDirectories(common.resolve("refs/heads/codej/task-1"));
+        Files.writeString(common.resolve("refs/heads/codej/task-1/name"), "a".repeat(40) + "\n");
+        // A sandbox's marker is not a ref.
+        Files.createDirectory(common.resolve("refs/heads/codej/task-1/.git"));
+
+        assertThat(GitWorktreeWriteRoots.writableRoots(worktree, true)).containsExactly(
+                worktree.toString(),
+                gitDirectory.toString(),
+                common.resolve("objects").toString(),
+                common.resolve("refs/heads/codej/task-1").toString(),
+                common.resolve("logs/refs/heads/codej/task-1").toString());
+        assertThat(common.resolve("logs/refs/heads/codej/task-1")).isDirectory();
+    }
+
+    @Test
+    void linuxRefusesAFolderAnotherBranchShares()
+            throws IOException
+    {
+        Files.createDirectories(common.resolve("refs/heads/codej"));
+        Files.writeString(common.resolve("refs/heads/codej/another"), "a".repeat(40) + "\n");
+
+        assertThatThrownBy(() -> GitWorktreeWriteRoots.writableRoots(worktree, true))
+                .hasMessageContaining("folder of its own")
+                .hasMessageContaining("another");
+    }
+
+    @Test
+    void linuxRefusesABranchDirectlyInHeads()
+            throws IOException
+    {
+        Files.writeString(gitDirectory.resolve("HEAD"), "ref: refs/heads/task\n");
+
+        assertThatThrownBy(() -> GitWorktreeWriteRoots.writableRoots(worktree, true)).hasMessageContaining("folder of its own");
+    }
+
+    @Test
     void branchChangeProducesDifferentSnapshot()
             throws IOException
     {
