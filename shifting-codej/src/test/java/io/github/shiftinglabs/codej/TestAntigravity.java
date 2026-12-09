@@ -385,6 +385,8 @@ class TestAntigravity
             // Antigravity reports a server's state only inside a session, and has no sign-in of its own to start.
             assertThat(agent.mcpStatus(options.mcpServers())).extracting(McpServerStatus::state).containsOnly(McpServerStatus.State.UNKNOWN);
             assertThatThrownBy(() -> agent.mcpSignIn(options.mcpServers().getFirst())).isInstanceOf(AgentException.class);
+            SessionOptions denying = SessionOptions.in(checkout).mcpServer(options.mcpServers().getFirst().withDeniedTools(List.of("publish"))).build();
+            assertThatThrownBy(() -> agent.startSession(denying)).isInstanceOf(AgentException.class).hasMessageContaining("cannot keep MCP server docs's tools");
         }
     }
 

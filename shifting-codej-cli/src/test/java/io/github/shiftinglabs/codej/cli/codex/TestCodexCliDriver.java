@@ -1641,6 +1641,22 @@ class TestCodexCliDriver
     }
 
     @Test
+    void refusesAnMcpServerThatDeniesTools()
+    {
+        CodexCliDriver driver = driver(supervisor);
+        AgentSessionContext base = context(Optional.empty(), (request, timeout) -> CompletableFuture.completedFuture(ProviderApprovalDecision.deny()));
+        McpServer docs = new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp")).withDeniedTools(ImmutableList.of("publish"));
+        AgentSessionContext withServers = new AgentSessionContext(base.taskId(), base.worktree(), base.runtimeDirectory(), base.providerDirectory(), base.scope(),
+                base.sessionReference(), base.approvals(), base.model(), base.effort(), base.managedInstructions(), base.sessionTools(), base.asksUser(),
+                ImmutableList.of(docs));
+
+        assertThatThrownBy(() -> driver.open(withServers, event -> {}))
+                .isInstanceOf(AgentUnavailableException.class)
+                .hasMessage("Codex cannot keep MCP server docs's tools from the agent");
+        assertThat(supervisor.serverArgv).isEmpty();
+    }
+
+    @Test
     void checksSignsInAndSignsOutOfMcpServersWithoutAThread()
             throws Exception
     {

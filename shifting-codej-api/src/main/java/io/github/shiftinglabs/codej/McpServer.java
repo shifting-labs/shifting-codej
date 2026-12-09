@@ -43,6 +43,24 @@ public sealed interface McpServer
     String name();
 
     /**
+     * Tools of this server the agent may never call, by the names the server lists them under. Claude CLI refuses every call to them;
+     * Codex, Antigravity and the direct API engine refuse a session with a server that denies any. A name the server does not list
+     * denies nothing, so take the names from {@link McpServerStatus#tools()}.
+     *
+     * @return the denied tools' names
+     */
+    List<String> deniedTools();
+
+    /**
+     * This server with {@code tools} denied, in place of the tools it denied before.
+     *
+     * @param tools tool names of letters, digits, {@code _} and {@code -}, at most 128
+     * @return a copy of this server
+     * @throws IllegalArgumentException when a name breaks that rule
+     */
+    McpServer withDeniedTools(List<String> tools);
+
+    /**
      * A server reached over Streamable HTTP.
      *
      * @param name its name in the session
@@ -50,18 +68,19 @@ public sealed interface McpServer
      * @param headers sent with every request, such as an {@code Authorization} token
      * @param clientId the OAuth client the agent signs in as, for a server that accepts only clients registered with it
      * @param callbackPort the loopback port the agent's sign-in listens on, for that client's registered redirect address
+     * @param deniedTools tools of this server the agent may never call; see {@link McpServer#deniedTools()}
      */
-    record Remote(String name, URI url, Map<String, String> headers, Optional<String> clientId, Optional<Integer> callbackPort)
+    record Remote(String name, URI url, Map<String, String> headers, Optional<String> clientId, Optional<Integer> callbackPort, List<String> deniedTools)
             implements McpServer
     {
         private static final Pattern HEADER_NAME = Pattern.compile("[!#$%&'*+.^_`|~0-9A-Za-z-]+");
 
         /**
-         * Creates a remote server; copies {@code headers}.
+         * Creates a remote server; copies {@code headers} and {@code deniedTools}.
          *
          * @throws IllegalArgumentException when the name breaks {@link McpServer#name()}'s rule, the URL is not absolute
          *         {@code http} or {@code https}, a header name is invalid or a value holds a line break, the client ID is blank,
-         *         or the port is outside 1 to 65535
+         *         the port is outside 1 to 65535, or a denied tool's name breaks {@link McpServer#withDeniedTools(List)}'s rule
          */
         public Remote
         {
@@ -76,6 +95,21 @@ public sealed interface McpServer
             });
             requireNonNull(clientId, "clientId is null").ifPresent(value -> checkArgument(!value.isBlank(), "clientId is blank"));
             requireNonNull(callbackPort, "callbackPort is null").ifPresent(port -> checkArgument(port >= 1 && port <= 65535, "callbackPort is out of range: %s", port));
+            deniedTools = checkTools(deniedTools);
+        }
+
+        /**
+         * Creates a remote server whose tools the agent may all call; copies {@code headers}.
+         *
+         * @param name its name in the session
+         * @param url its {@code http} or {@code https} endpoint
+         * @param headers sent with every request, such as an {@code Authorization} token
+         * @param clientId the OAuth client the agent signs in as, for a server that accepts only clients registered with it
+         * @param callbackPort the loopback port the agent's sign-in listens on, for that client's registered redirect address
+         */
+        public Remote(String name, URI url, Map<String, String> headers, Optional<String> clientId, Optional<Integer> callbackPort)
+        {
+            this(name, url, headers, clientId, callbackPort, ImmutableList.of());
         }
 
         /**
@@ -86,7 +120,13 @@ public sealed interface McpServer
          */
         public Remote(String name, URI url)
         {
-            this(name, url, ImmutableMap.of(), Optional.empty(), Optional.empty());
+            this(name, url, ImmutableMap.of(), Optional.empty(), Optional.empty(), ImmutableList.of());
+        }
+
+        @Override
+        public Remote withDeniedTools(List<String> tools)
+        {
+            return new Remote(name, url, headers, clientId, callbackPort, tools);
         }
     }
 
@@ -97,17 +137,18 @@ public sealed interface McpServer
      * @param command the program
      * @param arguments its arguments
      * @param environment variables set for the command
+     * @param deniedTools tools of this server the agent may never call; see {@link McpServer#deniedTools()}
      */
-    record Local(String name, String command, List<String> arguments, Map<String, String> environment)
+    record Local(String name, String command, List<String> arguments, Map<String, String> environment, List<String> deniedTools)
             implements McpServer
     {
         private static final Pattern VARIABLE = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
 
         /**
-         * Creates a local server; copies {@code arguments} and {@code environment}.
+         * Creates a local server; copies {@code arguments}, {@code environment} and {@code deniedTools}.
          *
-         * @throws IllegalArgumentException when the name breaks {@link McpServer#name()}'s rule, the command is blank, or a variable
-         *         name is invalid
+         * @throws IllegalArgumentException when the name breaks {@link McpServer#name()}'s rule, the command is blank, a variable
+         *         name is invalid, or a denied tool's name breaks {@link McpServer#withDeniedTools(List)}'s rule
          */
         public Local
         {
@@ -117,6 +158,20 @@ public sealed interface McpServer
             arguments = ImmutableList.copyOf(arguments);
             environment = ImmutableMap.copyOf(environment);
             environment.keySet().forEach(variable -> checkArgument(VARIABLE.matcher(variable).matches(), "Invalid variable name: %s", variable));
+            deniedTools = checkTools(deniedTools);
+        }
+
+        /**
+         * Creates a local server whose tools the agent may all call; copies {@code arguments} and {@code environment}.
+         *
+         * @param name its name in the session
+         * @param command the program
+         * @param arguments its arguments
+         * @param environment variables set for the command
+         */
+        public Local(String name, String command, List<String> arguments, Map<String, String> environment)
+        {
+            this(name, command, arguments, environment, ImmutableList.of());
         }
 
         /**
@@ -128,7 +183,13 @@ public sealed interface McpServer
          */
         public Local(String name, String command, List<String> arguments)
         {
-            this(name, command, arguments, ImmutableMap.of());
+            this(name, command, arguments, ImmutableMap.of(), ImmutableList.of());
+        }
+
+        @Override
+        public Local withDeniedTools(List<String> tools)
+        {
+            return new Local(name, command, arguments, environment, tools);
         }
     }
 
@@ -136,5 +197,13 @@ public sealed interface McpServer
     {
         requireNonNull(name, "name is null");
         checkArgument(name.matches("[A-Za-z0-9_-]{1,64}"), "An MCP server name has letters, digits, _ and - only, at most 64: %s", name);
+    }
+
+    // Claude names a tool mcp__<server>__<tool> after replacing other characters, so a name with them could never be denied.
+    private static List<String> checkTools(List<String> tools)
+    {
+        List<String> copy = ImmutableList.copyOf(tools);
+        copy.forEach(tool -> checkArgument(tool.matches("[A-Za-z0-9_-]{1,128}"), "A denied tool name has letters, digits, _ and - only, at most 128: %s", tool));
+        return copy;
     }
 }

@@ -18,6 +18,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.hash.Hashing;
+import io.github.shiftinglabs.codej.McpServer;
 import io.github.shiftinglabs.codej.Tool;
 import io.github.shiftinglabs.codej.cli.TaskScopes;
 import io.github.shiftinglabs.codej.cli.driver.AgentAttachment;
@@ -70,6 +71,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.lang.reflect.Method;
+import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -229,6 +231,26 @@ class TestClaudeCliDriver
         try (AgentSession session = driver.open(toolsOnly(plain, day, Optional.of(reference), tools), event -> {})) {
             assertThat(await(session.start(command("start it"))).state()).isEqualTo(AgentTurnResult.State.COMPLETED);
             assertThat(supervisor.turns.getLast().spec.argv()).containsSequence("--resume", reference.providerValue());
+        }
+        driver.close();
+    }
+
+    @Test
+    void deniedMcpToolsAreDeniedInClaudesSettings()
+            throws Exception
+    {
+        ClaudeCliDriver driver = driver(supervisor);
+        AgentSessionContext plain = context(Optional.empty(), AgentPermissionPolicy.AUTO);
+        Path day = Files.createDirectories(runtimeDirectory().resolveSibling("assistant").resolve("2026-10-17"));
+        McpServer chat = new McpServer.Remote("chat", URI.create("https://mcp.example.com/mcp")).withDeniedTools(ImmutableList.of("send_message", "save_draft"));
+        McpServer docs = new McpServer.Remote("docs", URI.create("https://docs.example.com/mcp"));
+        AgentSessionContext context = new AgentSessionContext(plain.taskId(), day, plain.runtimeDirectory(), plain.providerDirectory(),
+                new AgentPermissionScope(AgentPermissionPolicy.AUTO, SessionAccess.TOOLS_ONLY, false), Optional.empty(), plain.approvals(), plain.model(),
+                plain.effort(), "", ImmutableList.of(), false, ImmutableList.of(chat, docs));
+        try (AgentSession session = driver.open(context, event -> {})) {
+            assertThat(await(session.start(command("what needs me?"))).state()).isEqualTo(AgentTurnResult.State.COMPLETED);
+            JsonNode settings = objectMapper.readTree(Files.readString(runtimeDirectory().resolve("provider/scratch/sandbox-settings.json")));
+            assertThat(settings.at("/permissions/deny").toString()).contains("\"mcp__chat__send_message\"", "\"mcp__chat__save_draft\"").doesNotContain("mcp__docs");
         }
         driver.close();
     }

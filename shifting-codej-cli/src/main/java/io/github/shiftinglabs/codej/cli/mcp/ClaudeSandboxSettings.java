@@ -18,6 +18,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
+import io.github.shiftinglabs.codej.McpServer;
 import io.github.shiftinglabs.codej.cli.driver.AgentPermissionScope;
 import io.github.shiftinglabs.codej.cli.driver.SessionAccess;
 import io.github.shiftinglabs.codej.cli.process.GitWorktreeWriteRoots;
@@ -51,7 +52,7 @@ final class ClaudeSandboxSettings
         this.toolServer = requireNonNull(toolServer, "toolServer is null");
     }
 
-    String settings(AgentPermissionScope scope, Path runtimeDirectory, Path worktree, Map<String, String> environment, Optional<Path> childGate)
+    String settings(AgentPermissionScope scope, Path runtimeDirectory, Path worktree, Map<String, String> environment, Optional<Path> childGate, List<McpServer> mcpServers)
             throws IOException
     {
         SessionAccess access = scope.access();
@@ -60,6 +61,8 @@ final class ClaudeSandboxSettings
         ImmutableSet.Builder<String> deny = ImmutableSet.<String>builder().addAll(CREDENTIAL_FILE_READS);
         denyRead.forEach(path -> deny.add("Read(" + path + ")", "Read(" + path + "/**)"));
         scope.deniedCommands().forEach(command -> deny.add("Bash(" + command + ")", "Bash(" + command + ":*)"));
+        // A deny rule outranks every allow, so no permission mode can let a denied tool run.
+        mcpServers.forEach(server -> server.deniedTools().forEach(tool -> deny.add("mcp__" + server.name() + "__" + tool)));
         if (scope.readOnlySubagents()) {
             // This task's MCP token does not distinguish a root agent from a child caller, so a child is
             // admitted only behind the gate below, which keeps every write tool with the root.

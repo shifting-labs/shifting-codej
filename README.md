@@ -270,6 +270,16 @@ only you can read, and Codex from its own environment, which model commands do n
 Antigravity gets the servers in its session setup. It has no sign-in command, so give it servers
 that need no browser sign-in.
 
+To keep some of a server's tools from Claude CLI, deny them on the server. Claude refuses every call
+to them, whatever its permission mode would allow. Take the names from `mcpStatus`: a name the server
+does not list denies nothing. Codex, Antigravity and the direct API engine cannot deny a server's
+tools, so they refuse such a session.
+
+```java
+McpServer chat = new McpServer.Remote("chat", URI.create("https://mcp.example.com/mcp"))
+        .withDeniedTools(List.of("send_message", "schedule_message"));
+```
+
 `ClaudeApi` and `DeepSeekApi` connect with their own small MCP client when the session opens, and
 close the connections when it closes: local commands, and remote servers that need no sign-in or
 take a token in a header.

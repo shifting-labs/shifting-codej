@@ -154,6 +154,9 @@ final class AntigravitySession
     static AntigravitySession open(ProcessSupervisor supervisor, Supplier<ProcessSpec> launch, PermissionBroker permissions, AgentSessionContext context, AgentEventSink events,
             Duration startupTimeout, Consumer<String> recordNewSession, Runnable onClose)
     {
+        context.mcpServers().stream().filter(server -> !server.deniedTools().isEmpty()).findFirst().ifPresent(server -> {
+            throw new AgentUnavailableException("Antigravity cannot keep MCP server " + server.name() + "'s tools from the agent");
+        });
         AntigravitySession session = new AntigravitySession(supervisor, launch, permissions, context, events, startupTimeout, recordNewSession, onClose);
         session.connect();
         return session;

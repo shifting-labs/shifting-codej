@@ -141,6 +141,9 @@ final class ApiEngine
             throw new AgentUnavailableException("MCP server " + server.name() + " signs in through a browser, which the API engine cannot do; "
                     + "give it a token in a header or run it as a local command");
         });
+        context.mcpServers().stream().filter(server -> !server.deniedTools().isEmpty()).findFirst().ifPresent(server -> {
+            throw new AgentUnavailableException("The API engine cannot keep MCP server " + server.name() + "'s tools from the agent");
+        });
         var scope = context.scope();
         boolean coding = coding(context);
         boolean workspace = coding || (!config.toolProviders.isEmpty() && (context.access() == SessionAccess.FULL || context.access() == SessionAccess.READ_ONLY));
