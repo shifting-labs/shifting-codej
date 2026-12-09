@@ -44,7 +44,8 @@ final class ProcessSessions
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment state = arena.allocate(Linker.Option.captureStateLayout());
             int session = (int) GET_SESSION.orElseThrow().invokeExact(state, (int) pid);
-            if (session > 0) {
+            // Linux's kernel threads report session 0; no process the supervisor starts can be in it.
+            if (session >= 0) {
                 return OptionalLong.of(session);
             }
             // macOS retains zombies in ProcessHandle.allProcesses/isAlive, but getsid correctly
