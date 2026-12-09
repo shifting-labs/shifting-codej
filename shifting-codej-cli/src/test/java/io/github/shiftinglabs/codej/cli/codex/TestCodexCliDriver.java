@@ -784,7 +784,8 @@ class TestCodexCliDriver
                 RunningTurn turn = session.start(command("repair CI"));
                 AppServerProcess server = supervisor.servers.getLast();
                 JsonNode sandbox = server.turnRequests.getFirst().path("sandboxPolicy");
-                assertThat(sandbox.path("writableRoots")).hasSize(attempt == 1 ? 6 : 10);
+                // The branch adds its ref and log with their locks, or on Linux the two folders that hold them.
+                assertThat(sandbox.path("writableRoots")).hasSize(attempt == 1 ? 6 : System.getProperty("os.name").equals("Linux") ? 8 : 10);
                 assertThat(sandbox.path("networkAccess").asBoolean()).isTrue();
                 server.completeTurn();
                 assertThat(turn.completion().toCompletableFuture().get(5, TimeUnit.SECONDS).state()).isEqualTo(AgentTurnResult.State.COMPLETED);
@@ -803,7 +804,8 @@ class TestCodexCliDriver
         AgentSessionContext context = ciContext(Optional.empty());
         try (AgentSession session = driver(supervisor).open(context, event -> {})) {
             Path gitDirectory = Path.of(GitWorktreeWriteRoots.writableRoots(context.worktree()).get(1));
-            Files.writeString(gitDirectory.resolve("HEAD"), "ref: refs/heads/another\n");
+            // A branch in a folder of its own, so the drift itself is what stops the turn on every system.
+            Files.writeString(gitDirectory.resolve("HEAD"), "ref: refs/heads/drift/another\n");
             assertThatThrownBy(() -> session.start(command("repair CI")))
                     .isInstanceOf(AgentUnavailableException.class)
                     .hasMessageContaining("Git metadata or branch changed");

@@ -87,6 +87,11 @@ final class ClaudeSandboxSettings
             Path gitDirectory = Path.of(gitRoots.get(1));
             GitWorktreeWriteRoots.PROTECTED_METADATA.forEach(name -> denyWrite.add(gitDirectory.resolve(name).toString()));
         }
+        // Claude Code opens a linked worktree's whole shared Git directory to sandboxed commands: other tasks' branches, the main
+        // checkout's HEAD and index. Only what this task writes stays open.
+        if (Files.isRegularFile(worktree.resolve(".git"), LinkOption.NOFOLLOW_LINKS)) {
+            denyWrite.addAll(GitWorktreeWriteRoots.sharedDeniedWrites(worktree, scope.commits()));
+        }
         // A read-only session's Bash is auto-approved, so denying the worktree is its containment boundary.
         // A text-only worktree is already inside the runtime directory, and need not exist on disk.
         if (access == SessionAccess.READ_ONLY || access == SessionAccess.REVIEW_READ_ONLY || access == SessionAccess.TOOLS_ONLY) {

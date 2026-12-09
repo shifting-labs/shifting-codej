@@ -193,7 +193,16 @@ public final class PermissionBroker
                 writeOwnerOnly(childGateFile, childGateScript(context));
                 Files.setPosixFilePermissions(childGateFile, PosixFilePermissions.fromString("rwx------"));
             }
-            writeOwnerOnly(settingsFile, sandbox.settings(context.scope(), runtimeDirectory.toRealPath(), worktree, environment, childGate, mcpServers));
+            Path runtime = runtimeDirectory.toRealPath();
+            Runnable refreshSettings = () -> {
+                try {
+                    writeOwnerOnly(settingsFile, sandbox.settings(context.scope(), runtime, worktree, environment, childGate, mcpServers));
+                }
+                catch (IOException failure) {
+                    throw new AgentUnavailableException("Unable to write Claude sandbox settings", failure);
+                }
+            };
+            refreshSettings.run();
             List<ToolDefinition> exposed = exposedTools(context);
             List<String> toolNames = exposed.stream()
                     .map(ToolDefinition::name)
@@ -201,7 +210,7 @@ public final class PermissionBroker
                     .collect(toImmutableList());
             return new McpRegistration(
                     token, uri, toolNames, toolsDigest(exposed), rootTools(context), managedInstruction(context),
-                    Optional.of(configFile), Optional.of(settingsFile), context.toolCallbacks().orElseThrow()::stop, release);
+                    Optional.of(configFile), Optional.of(settingsFile), refreshSettings, context.toolCallbacks().orElseThrow()::stop, release);
         }
         catch (IOException e) {
             release.run();
@@ -256,7 +265,7 @@ public final class PermissionBroker
         return Optional.of(new McpRegistration(
                 token, uri, exposed.stream().map(ToolDefinition::name).collect(toImmutableList()), toolsDigest(exposed),
                 rootTools(context), managedInstruction(context),
-                Optional.empty(), Optional.empty(), timeout -> context.toolCallbacks().map(callbacks -> callbacks.stop(timeout)).orElse(true), () -> forget(token)));
+                Optional.empty(), Optional.empty(), () -> {}, timeout -> context.toolCallbacks().map(callbacks -> callbacks.stop(timeout)).orElse(true), () -> forget(token)));
     }
 
     private synchronized URI open(String token, PermissionContext context)

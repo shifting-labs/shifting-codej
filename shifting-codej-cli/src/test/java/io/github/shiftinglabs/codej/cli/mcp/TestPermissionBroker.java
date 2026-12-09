@@ -41,8 +41,10 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.io.OutputStream;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -969,9 +971,10 @@ class TestPermissionBroker
         Files.writeString(privateGit.resolve("HEAD"), "ref: refs/heads/codej/task\n");
         Path branch = common.resolve("refs/heads/codej/task");
         Path reflog = common.resolve("logs/refs/heads/codej/task");
-        List<String> expected = ImmutableList.<String>builder().add(
-                privateGit.toString(), objects.toString(), branch.toString(), branch + ".lock",
-                reflog.toString(), reflog + ".lock").build();
+        // On Linux a sandbox grants the branch's folder, which must hold that branch alone; elsewhere the files themselves.
+        List<String> expected = System.getProperty("os.name").equals("Linux")
+                ? ImmutableList.of(privateGit.toString(), objects.toString(), branch.getParent().toString(), reflog.getParent().toString())
+                : ImmutableList.of(privateGit.toString(), objects.toString(), branch.toString(), branch + ".lock", reflog.toString(), reflog + ".lock");
         Path runtime = Files.createDirectory(root.resolve("linked-runtime"));
         ReviewBridge review = new ReviewBridge(ImmutableList.of(ReviewTool.of(
                 "review_context", "Read review context", ImmutableMap.of("type", "object"), input -> "context")), "Review only");
@@ -1217,6 +1220,47 @@ class TestPermissionBroker
         return broker.handle(token, objectMapper.readTree("""
                 {"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}
                 """)).body().orElseThrow();
+    }
+
+    @Test
+    void claudeSandboxDeniesTheSharedGitDirectoryButTheTaskOwnAndRefreshesEachTurn()
+            throws Exception
+    {
+        Path repository = Files.createDirectories(temporaryDirectory.resolve("shared-repository"));
+        git(repository, "init", "-q", "-b", "main");
+        git(repository, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "base");
+        git(repository, "branch", "other");
+        Path worktree = temporaryDirectory.resolve("shared-worktree");
+        git(repository, "worktree", "add", "-q", "-b", "codej/task-1/name", worktree.toString());
+        Path common = repository.resolve(".git").toRealPath();
+        Path runtime = Files.createDirectories(temporaryDirectory.resolve("shared runtime"));
+        PermissionBroker broker = new PermissionBroker(objectMapper);
+        try (var registration = broker.register("task-shared", worktree, runtime, runtime.resolve("provider"),
+                TaskScopes.of(AgentPermissionPolicy.AUTO, SessionAccess.FULL, false, false).withCommits(true),
+                (request, timeout) -> CompletableFuture.completedFuture(ProviderApprovalDecision.deny()), SecretRedactor.fromEnvironment(ImmutableMap.of()), ImmutableMap.of(),
+                ImmutableList.of())) {
+            Path settings = registration.settingsFile().orElseThrow();
+            // Claude Code opens the whole shared directory; another branch and the main checkout's HEAD stay closed.
+            assertThat(objectMapper.readTree(Files.readString(settings)).at("/sandbox/filesystem/denyWrite").toString())
+                    .contains(common.resolve("refs/heads/other").toString(), common.resolve("HEAD").toString())
+                    .doesNotContain(common.resolve("objects").toString(), common.resolve("refs/heads/codej/task-1/name").toString() + "\"");
+
+            git(repository, "branch", "made-later");
+            registration.refreshSettings().run();
+
+            assertThat(objectMapper.readTree(Files.readString(settings)).at("/sandbox/filesystem/denyWrite").toString())
+                    .contains(common.resolve("refs/heads/made-later").toString());
+        }
+    }
+
+    private static void git(Path directory, String... arguments)
+            throws IOException, InterruptedException
+    {
+        Process process = new ProcessBuilder(ImmutableList.<String>builder().add("git", "-C", directory.toString()).add(arguments).build())
+                .redirectErrorStream(true)
+                .start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertThat(process.waitFor()).as(output).isZero();
     }
 
     private static int gate(String hookCommand, String payload)

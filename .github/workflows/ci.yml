@@ -54,10 +54,10 @@ jobs:
           distribution: temurin
           java-version: "25"
           cache: maven
-      - name: Run the process supervisor's tests on a Linux host
+      - name: Run the process, Git write and sandbox settings tests on a Linux host
         run: |
           mvn -B -pl shifting-codej-cli -am -Dsurefire.failIfNoSpecifiedTests=false \
-            -Dtest='TestProcessSessions,TestDefaultProcessSupervisor,TestOwnedProcessRecovery' verify
+            -Dtest='TestProcessSessions,TestDefaultProcessSupervisor,TestOwnedProcessRecovery,TestGitWorktreeWriteRoots,TestPermissionBroker,TestClaudeCliDriver,TestCodexCliDriver' verify
       - name: Build the published jar
         run: mvn -B -Ppublish package -DskipTests
       - name: Download Codex for Linux through the published jar
