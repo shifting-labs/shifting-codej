@@ -31,7 +31,7 @@ What comes with it:
 | Guava | Inside the jar, renamed | Never meets your own Guava. [It is being removed.](design/remove-guava.md) |
 | Anthropic Java SDK | Optional; not added | Only `ClaudeApi` needs it. Add it yourself, as shown under [Direct Claude API](#direct-claude-api). |
 
-You also need Java 25, macOS 14 or newer on Apple silicon, and the JVM flag
+You also need Java 25, macOS 14 or newer on Apple silicon or Linux on arm64 or x86_64, and the JVM flag
 `--enable-native-access=ALL-UNNAMED`. Without it the JDK warns: the library starts each CLI in its
 own process session so it can stop the CLI's whole process tree.
 
@@ -162,6 +162,7 @@ Each release adds a row.
 
 | shifting-codej | Codex | Jackson | Anthropic SDK |
 | --- | --- | --- | --- |
+| 0.174.0-3 | 0.174.0 | 2.19.4, ordinary dependency | 3.8.0, optional |
 | 0.174.0-2 | 0.174.0 | 2.19.4, ordinary dependency | 3.8.0, optional |
 | 0.174.0-1 | 0.174.0 | 2.19.4, ordinary dependency | 3.8.0, optional |
 | 0.169.0-1 to 0.169.0-5 | 0.169.0 | Inside the jar | Inside the jar |
