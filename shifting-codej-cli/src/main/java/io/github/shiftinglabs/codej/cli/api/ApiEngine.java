@@ -144,6 +144,9 @@ final class ApiEngine
         context.mcpServers().stream().filter(server -> !server.deniedTools().isEmpty()).findFirst().ifPresent(server -> {
             throw new AgentUnavailableException("The API engine cannot keep MCP server " + server.name() + "'s tools from the agent");
         });
+        if (!context.appTools().isEmpty()) {
+            throw new AgentUnavailableException("The API engine cannot reach apps");
+        }
         var scope = context.scope();
         boolean coding = coding(context);
         boolean workspace = coding || (!config.toolProviders.isEmpty() && (context.access() == SessionAccess.FULL || context.access() == SessionAccess.READ_ONLY));

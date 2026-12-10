@@ -157,6 +157,9 @@ final class AntigravitySession
         context.mcpServers().stream().filter(server -> !server.deniedTools().isEmpty()).findFirst().ifPresent(server -> {
             throw new AgentUnavailableException("Antigravity cannot keep MCP server " + server.name() + "'s tools from the agent");
         });
+        if (!context.appTools().isEmpty()) {
+            throw new AgentUnavailableException("Antigravity cannot reach apps");
+        }
         AntigravitySession session = new AntigravitySession(supervisor, launch, permissions, context, events, startupTimeout, recordNewSession, onClose);
         session.connect();
         return session;

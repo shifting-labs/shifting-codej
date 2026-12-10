@@ -24,6 +24,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -68,6 +69,18 @@ class TestAgentApiValues
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("read_issue");
         assertThatThrownBy(() -> SessionOptions.in(Path.of(".")).approvalTimeout(Duration.ZERO).build()).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void appToolsKeepTheLastToolsNamedForEachApp()
+    {
+        SessionOptions options = SessionOptions.in(Path.of(".")).appTools("asdk_app_slack", ImmutableList.of("slack.slack_send_message"))
+                .appTools("asdk_app_slack", ImmutableList.of("slack.slack_read_channel")).build();
+
+        assertThat(options.appTools()).containsExactly(Map.entry("asdk_app_slack", ImmutableList.of("slack.slack_read_channel")));
+        assertThat(SessionOptions.in(Path.of(".")).build().appTools()).isEmpty();
+        assertThatThrownBy(() -> SessionOptions.in(Path.of(".")).appTools("asdk_app_slack", ImmutableList.of()).build()).hasMessageContaining("names no tools");
+        assertThatThrownBy(() -> SessionOptions.in(Path.of(".")).appTools(" ", ImmutableList.of("tool")).build()).hasMessageContaining("blank");
     }
 
     @Test

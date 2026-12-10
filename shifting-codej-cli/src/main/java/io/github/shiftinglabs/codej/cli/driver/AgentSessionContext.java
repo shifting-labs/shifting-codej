@@ -14,11 +14,13 @@
 package io.github.shiftinglabs.codej.cli.driver;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import io.github.shiftinglabs.codej.McpServer;
 import io.github.shiftinglabs.codej.Tool;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static com.google.common.base.Preconditions.checkArgument;
@@ -32,6 +34,7 @@ import static java.util.Objects.requireNonNull;
  * {@code approvals}, and the user's answers ride back on the allow. The host application decides it: someone must be there to answer
  * @param scope what the session may do: its access and the settings the host application chose for it
  * @param mcpServers MCP servers the provider connects to with its own client
+ * @param appTools the only tools of the provider account's connected apps the agent may call, by app ID
  */
 public record AgentSessionContext(
         String taskId,
@@ -46,7 +49,8 @@ public record AgentSessionContext(
         String managedInstructions,
         List<Tool> sessionTools,
         boolean asksUser,
-        List<McpServer> mcpServers)
+        List<McpServer> mcpServers,
+        Map<String, List<String>> appTools)
 {
     public AgentSessionContext(
             String taskId, Path worktree, Path runtimeDirectory, Path providerDirectory, AgentPermissionPolicy permissionPolicy,
@@ -74,6 +78,15 @@ public record AgentSessionContext(
                 ImmutableList.of());
     }
 
+    public AgentSessionContext(
+            String taskId, Path worktree, Path runtimeDirectory, Path providerDirectory, AgentPermissionScope scope, Optional<AgentSessionRef> sessionReference,
+            AgentApprovalHandler approvals, Optional<String> model, Optional<String> effort, String managedInstructions, List<Tool> sessionTools, boolean asksUser,
+            List<McpServer> mcpServers)
+    {
+        this(taskId, worktree, runtimeDirectory, providerDirectory, scope, sessionReference, approvals, model, effort, managedInstructions, sessionTools, asksUser,
+                mcpServers, ImmutableMap.of());
+    }
+
     public AgentSessionContext
     {
         checkText(taskId, "taskId");
@@ -90,6 +103,8 @@ public record AgentSessionContext(
         sessionTools = ImmutableList.copyOf(sessionTools);
         mcpServers = ImmutableList.copyOf(mcpServers);
         checkArgument(mcpServers.isEmpty() || access != SessionAccess.TEXT_ONLY, "A text-only session has no MCP servers");
+        appTools = appTools.entrySet().stream().collect(ImmutableMap.toImmutableMap(Map.Entry::getKey, entry -> ImmutableList.copyOf(entry.getValue())));
+        checkArgument(appTools.isEmpty() || access != SessionAccess.TEXT_ONLY, "A text-only session has no app tools");
         checkArgument(sessionTools.isEmpty() || access != SessionAccess.TEXT_ONLY, "A text-only session has no tools");
         checkArgument(model.isPresent() || effort.isEmpty(), "effort requires a model");
         checkArgument(!scope.review() || access == SessionAccess.FULL || access == SessionAccess.REVIEW_READ_ONLY, "Only a task's own or borrowed checkout is reviewed");
@@ -105,7 +120,7 @@ public record AgentSessionContext(
     public AgentSessionContext withTaskScope(AgentPermissionScope scope, boolean asksUser)
     {
         return new AgentSessionContext(taskId, worktree, runtimeDirectory, providerDirectory, scope, sessionReference, approvals, model, effort,
-                managedInstructions, sessionTools, asksUser, mcpServers);
+                managedInstructions, sessionTools, asksUser, mcpServers, appTools);
     }
 
     public AgentPermissionPolicy permissionPolicy()

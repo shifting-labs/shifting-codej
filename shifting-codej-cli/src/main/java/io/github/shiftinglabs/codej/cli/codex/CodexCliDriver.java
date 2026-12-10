@@ -395,7 +395,7 @@ public final class CodexCliDriver
     {
         return appServerClient(new ProcessOwner(ProcessOwner.Kind.APP_SERVER, ownerId), workingDirectory, childProfile, Optional.empty(), SessionAccess.FULL,
                 deepSeekSecret.flatMap(Supplier::get), ImmutableList.of(), false, false, false, false,
-                Optional.empty(), launchEnvironment(), ImmutableList.of()).client();
+                Optional.empty(), launchEnvironment(), ImmutableList.of(), ImmutableMap.of()).client();
     }
 
     private ClientLaunch appServerClient(
@@ -412,7 +412,8 @@ public final class CodexCliDriver
             boolean asksUser,
             Optional<PermissionBroker.CodexRootTools> guardedReviewTools,
             Map<String, String> sessionEnvironment,
-            List<McpServer> mcpServers)
+            List<McpServer> mcpServers,
+            Map<String, List<String>> appTools)
     {
         Optional<String> key = requireNonNull(savedKey, "savedKey is null");
         if (deepSeekSecret.isPresent() && (key.isEmpty() || key.orElseThrow().isBlank())) {
@@ -451,7 +452,7 @@ public final class CodexCliDriver
             // keep them to read the checkout at all, and is contained by its sandbox.
             CodexLaunchProfile.Options options = new CodexLaunchProfile.Options(
                     childProfile, !access.hasCheckoutAccess(), fixedWritableRoots, network, webSearch, readOnlySubagents, asksUser, deepSeek, gateway.map(CodexGateway::baseUrl),
-                    permissions.server(), openAiKey.isPresent(), mcpServers);
+                    permissions.server(), openAiKey.isPresent(), mcpServers, appTools);
             return new ClientLaunch(new CodexAppServerClient(
                     supervisor,
                     new ProcessSpec(
@@ -537,7 +538,7 @@ public final class CodexCliDriver
     {
         return appServerClient(new ProcessOwner(ProcessOwner.Kind.CLI_PROBE, "codex-mcp"), codexHome, CodexLaunchProfile.ChildProfile.NONE, Optional.empty(),
                 SessionAccess.FULL, deepSeekSecret.flatMap(Supplier::get), ImmutableList.of(), false, false, false, false, Optional.empty(), launchEnvironment(),
-                servers).client();
+                servers, ImmutableMap.of()).client();
     }
 
     private static List<McpServerStatus> mcpStatus(CodexAppServerClient client, List<McpServer> servers)
@@ -819,6 +820,9 @@ public final class CodexCliDriver
         context.mcpServers().stream().filter(server -> !server.deniedTools().isEmpty()).findFirst().ifPresent(server -> {
             throw new AgentUnavailableException("Codex cannot keep MCP server " + server.name() + "'s tools from the agent");
         });
+        if (!context.appTools().isEmpty() && (deepSeekSecret.isPresent() || gateway.isPresent() || openAiKey.isPresent())) {
+            throw new AgentUnavailableException("Codex reaches apps only when signed in with ChatGPT");
+        }
         ClientLaunch launch;
         Optional<PermissionBroker.CodexRootTools> guardedReviewTools;
         try {
@@ -838,7 +842,8 @@ public final class CodexCliDriver
                     context.asksUser(),
                     guardedReviewTools,
                     launchEnvironment(),
-                    context.mcpServers());
+                    context.mcpServers(),
+                    context.appTools());
             launch.client().timingTask(context.taskId());
             launch.client().timing("codex.session.launch_config.end");
         }
@@ -1242,7 +1247,7 @@ public final class CodexCliDriver
                     || !next.taskId().equals(context.taskId()) || !next.worktree().equals(context.worktree())
                     || !next.runtimeDirectory().equals(context.runtimeDirectory()) || !next.providerDirectory().equals(context.providerDirectory())
                     || !next.sessionReference().equals(Optional.of(reference)) || !next.scope().equals(context.scope())
-                    || next.asksUser() != context.asksUser() || !next.mcpServers().equals(context.mcpServers())
+                    || next.asksUser() != context.asksUser() || !next.mcpServers().equals(context.mcpServers()) || !next.appTools().equals(context.appTools())
                     || !next.model().equals(context.model()) || !next.effort().equals(context.effort())
                     || !next.managedInstructions().equals(context.managedInstructions())
                     || !configurationIdentity.equals(configurationIdentity())) {

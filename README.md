@@ -280,6 +280,19 @@ McpServer chat = new McpServer.Remote("chat", URI.create("https://mcp.example.co
         .withDeniedTools(List.of("send_message", "schedule_message"));
 ```
 
+Codex signed in with ChatGPT also reaches the apps that account has connected, such as Slack. A
+session turns them on only by naming them: `appTools` names one app's tools, every other app stays
+off, and the named tools run without asking your `ApprovalHandler`. Give the app's ID and its tools'
+names as Codex lists them. Claude CLI, Antigravity, the direct API engines and Codex on any other
+sign-in refuse such a session.
+
+```java
+Session session = codex.startSession(SessionOptions.in(workDir)
+        .access(Access.TOOLS_ONLY)
+        .appTools(slackAppId, List.of("slack.slack_read_channel", "slack.slack_search_users"))
+        .build());
+```
+
 `ClaudeApi` and `DeepSeekApi` connect with their own small MCP client when the session opens, and
 close the connections when it closes: local commands, and remote servers that need no sign-in or
 take a token in a header.

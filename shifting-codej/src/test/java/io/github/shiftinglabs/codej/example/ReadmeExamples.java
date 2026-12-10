@@ -216,6 +216,15 @@ final class ReadmeExamples
         return chat;
     }
 
+    static Session codexAppTools(Agent codex, Path workDir, String slackAppId)
+    {
+        Session session = codex.startSession(SessionOptions.in(workDir)
+                .access(Access.TOOLS_ONLY)
+                .appTools(slackAppId, List.of("slack.slack_read_channel", "slack.slack_search_users"))
+                .build());
+        return session;
+    }
+
     static Session apiMcpServers(Agent api, Path workDir, String docsToken, ApprovalHandler approvals)
     {
         Session session = api.startSession(SessionOptions.in(workDir)

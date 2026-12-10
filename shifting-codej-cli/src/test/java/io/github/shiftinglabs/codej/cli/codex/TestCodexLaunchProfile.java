@@ -26,6 +26,7 @@ import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -193,6 +194,40 @@ class TestCodexLaunchProfile
                 Optional.empty()), false)).containsEntry("mcp_servers", ImmutableMap.of());
         assertThat(CodexLaunchProfile.arguments("codex", new CodexLaunchProfile.Options(CodexLaunchProfile.ChildProfile.NONE, false, ImmutableList.of(), false, true, false,
                 false, Optional.empty()), Optional.empty())).noneMatch(argument -> argument.contains("mcp_oauth_credentials_store"));
+    }
+
+    @Test
+    void turnsOnOnlyTheNamedToolsOfTheNamedApps()
+    {
+        CodexLaunchProfile.Options options = new CodexLaunchProfile.Options(CodexLaunchProfile.ChildProfile.NONE, false, ImmutableList.of(), false, true, false, false,
+                Optional.empty(), Optional.empty(), ToolServer.DEFAULT, false, ImmutableList.of(),
+                ImmutableMap.of("asdk_app_slack", ImmutableList.of("slack.slack_read_channel", "slack.slack_search_users")));
+
+        List<String> arguments = CodexLaunchProfile.arguments("codex", options, Optional.empty());
+
+        assertThat(arguments).containsSequence("--enable", "apps").doesNotContainSequence("--disable", "apps")
+                .containsSequence("-c", "apps._default.enabled=false")
+                .containsSequence("-c", "apps.asdk_app_slack={enabled=true,default_tools_enabled=false,tools={"
+                        + "\"slack.slack_read_channel\"={enabled=true,approval_mode=\"approve\"},\"slack.slack_search_users\"={enabled=true,approval_mode=\"approve\"}}}");
+        Map<String, Object> thread = CodexLaunchProfile.threadConfig(options, false);
+        assertThat(thread.get("features")).isEqualTo(CodexLaunchProfile.expectedFeatures(CodexLaunchProfile.ChildProfile.NONE, false, false, false, true));
+        assertThat(CodexLaunchProfile.expectedFeatures(CodexLaunchProfile.ChildProfile.NONE, false, false, false, true)).containsEntry("apps", true);
+        assertThat(thread).containsEntry("apps", ImmutableMap.of(
+                "_default", ImmutableMap.of("enabled", false),
+                "asdk_app_slack", ImmutableMap.of("enabled", true, "default_tools_enabled", false, "tools", ImmutableMap.of(
+                        "slack.slack_read_channel", ImmutableMap.of("enabled", true, "approval_mode", "approve"),
+                        "slack.slack_search_users", ImmutableMap.of("enabled", true, "approval_mode", "approve")))));
+
+        CodexLaunchProfile.Options plain = new CodexLaunchProfile.Options(CodexLaunchProfile.ChildProfile.NONE, false, ImmutableList.of(), false, true, false, false,
+                Optional.empty());
+        assertThat(CodexLaunchProfile.arguments("codex", plain, Optional.empty())).containsSequence("--disable", "apps").noneMatch(argument -> argument.startsWith("apps."));
+        assertThat(CodexLaunchProfile.threadConfig(plain, false)).doesNotContainKey("apps");
+        assertThatThrownBy(() -> new CodexLaunchProfile.Options(CodexLaunchProfile.ChildProfile.NONE, false, ImmutableList.of(), false, true, false, false,
+                Optional.empty(), Optional.empty(), ToolServer.DEFAULT, true, ImmutableList.of(), ImmutableMap.of("asdk_app_slack", ImmutableList.of("slack.slack_read_channel"))))
+                .hasMessageContaining("ChatGPT");
+        assertThatThrownBy(() -> new CodexLaunchProfile.Options(CodexLaunchProfile.ChildProfile.NONE, false, ImmutableList.of(), false, true, false, false,
+                Optional.empty(), Optional.empty(), ToolServer.DEFAULT, false, ImmutableList.of(), ImmutableMap.of("app.x", ImmutableList.of("tool"))))
+                .hasMessageContaining("bare key");
     }
 
     @Test

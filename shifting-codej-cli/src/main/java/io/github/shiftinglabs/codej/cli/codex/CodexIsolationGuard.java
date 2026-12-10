@@ -75,6 +75,7 @@ final class CodexIsolationGuard
     private final boolean apiKeyLogin;
     private final Optional<String> loginEmail;
     private final List<McpServer> mcpServers;
+    private final boolean apps;
     private boolean accountVerified;
 
     /** Checks the launch {@code options} described, the same value its process flags and thread config were built from. */
@@ -98,6 +99,7 @@ final class CodexIsolationGuard
         this.apiKeyLogin = options.apiKeyLogin();
         this.loginEmail = requireNonNull(loginEmail, "loginEmail is null");
         this.mcpServers = options.mcpServers();
+        this.apps = !options.appTools().isEmpty();
     }
 
     /**
@@ -331,7 +333,7 @@ final class CodexIsolationGuard
         if (!features.isObject()) {
             throw unavailable("config/read omitted the feature policy");
         }
-        for (Map.Entry<String, Boolean> feature : CodexLaunchProfile.expectedFeatures(childProfile, textOnly, readOnlySubagents, asksUser).entrySet()) {
+        for (Map.Entry<String, Boolean> feature : CodexLaunchProfile.expectedFeatures(childProfile, textOnly, readOnlySubagents, asksUser, apps).entrySet()) {
             JsonNode value = features.path(feature.getKey());
             if (feature.getKey().equals("network_proxy") && value.isObject()) {
                 value = value.path("enabled");

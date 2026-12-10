@@ -437,6 +437,9 @@ public final class ClaudeCliDriver
         if (closed) {
             throw new AgentUnavailableException("Claude driver is closed");
         }
+        if (!context.appTools().isEmpty()) {
+            throw new AgentUnavailableException("Claude CLI cannot reach apps; connect their MCP servers instead");
+        }
         Optional<AgentSessionRef> existing = context.sessionReference();
         if (existing.isPresent()) {
             AgentSessionRef reference = existing.orElseThrow();

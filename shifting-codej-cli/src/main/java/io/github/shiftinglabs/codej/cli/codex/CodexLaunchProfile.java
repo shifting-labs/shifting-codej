@@ -142,7 +142,12 @@ final class CodexLaunchProfile
             // Codex offers its update_plan tool only when asked.
             arguments.add("-c", "tools.update_plan.enabled=true");
         }
-        DISABLED_FEATURES.forEach(feature -> arguments.add("--disable", feature));
+        DISABLED_FEATURES.forEach(feature -> arguments.add(feature.equals("apps") && !options.appTools().isEmpty() ? "--enable" : "--disable", feature));
+        if (!options.appTools().isEmpty()) {
+            // Every app the account connected is off but the named tools of the named apps, which run without a second approval.
+            arguments.add("-c", "apps._default.enabled=false");
+            options.appTools().forEach((app, tools) -> arguments.add("-c", "apps." + app + "=" + appConfig(tools)));
+        }
         arguments.add(reviewChildren ? "--enable" : "--disable", "hooks");
         arguments.add(textOnly ? "--disable" : "--enable", "guardian_approval");
         if (options.asksUser()) {
@@ -228,7 +233,7 @@ final class CodexLaunchProfile
         boolean fixed = options.fixedSandbox();
         ImmutableMap.Builder<String, Object> config = ImmutableMap.<String, Object>builder()
                 .put("web_search", webSearch(options))
-                .put("features", expectedFeatures(childProfile, options.textOnly(), options.readOnlySubagents(), options.asksUser()))
+                .put("features", expectedFeatures(childProfile, options.textOnly(), options.readOnlySubagents(), options.asksUser(), !options.appTools().isEmpty()))
                 .put("shell_environment_policy", expectedShellEnvironmentPolicy())
                 .put("project_doc_max_bytes", 0);
         if (!options.textOnly()) {
@@ -254,6 +259,12 @@ final class CodexLaunchProfile
         if (!codeQueries && options.mcpServers().isEmpty()) {
             config.put("mcp_servers", ImmutableMap.of());
         }
+        if (!options.appTools().isEmpty()) {
+            ImmutableMap.Builder<String, Object> apps = ImmutableMap.<String, Object>builder().put("_default", ImmutableMap.of("enabled", false));
+            options.appTools().forEach((app, tools) -> apps.put(app, ImmutableMap.of("enabled", true, "default_tools_enabled", false, "tools",
+                    tools.stream().collect(ImmutableMap.toImmutableMap(tool -> tool, _ -> ImmutableMap.of("enabled", true, "approval_mode", "approve"))))));
+            config.put("apps", apps.buildOrThrow());
+        }
         config.put("agents", childProfile == ChildProfile.V1
                 ? ImmutableMap.of("enabled", true, "max_depth", MULTI_AGENT_MAX_DEPTH)
                 : ImmutableMap.of("enabled", childProfile != ChildProfile.NONE));
@@ -263,6 +274,12 @@ final class CodexLaunchProfile
     /** The features a launch sets, which config/read must report back; the question feature is named only when it is on. */
     static Map<String, Boolean> expectedFeatures(ChildProfile childProfile, boolean textOnly, boolean readOnlySubagents, boolean asksUser)
     {
+        return expectedFeatures(childProfile, textOnly, readOnlySubagents, asksUser, false);
+    }
+
+    /** As above; {@code apps} is whether the session names app tools, which turns Codex's apps on. */
+    static Map<String, Boolean> expectedFeatures(ChildProfile childProfile, boolean textOnly, boolean readOnlySubagents, boolean asksUser, boolean apps)
+    {
         requireNonNull(childProfile, "childProfile is null");
         ImmutableMap.Builder<String, Boolean> features = ImmutableMap.builder();
         features.put("skip_host_skill_discovery", true);
@@ -270,7 +287,7 @@ final class CodexLaunchProfile
         if (asksUser) {
             features.put(ASK_USER_FEATURE, true);
         }
-        DISABLED_FEATURES.forEach(feature -> features.put(feature, false));
+        DISABLED_FEATURES.forEach(feature -> features.put(feature, apps && feature.equals("apps")));
         features.put("hooks", readOnlySubagents && childProfile != ChildProfile.NONE);
         if (textOnly) {
             TEXT_ONLY_DISABLED_FEATURES.forEach(feature -> features.put(feature, false));
@@ -278,6 +295,13 @@ final class CodexLaunchProfile
         features.put("multi_agent", childProfile == ChildProfile.V1);
         features.put("multi_agent_v2", childProfile == ChildProfile.V2);
         return features.buildOrThrow();
+    }
+
+    /** One app's launch table: only {@code tools} on, each approved by the session that named it. */
+    private static String appConfig(List<String> tools)
+    {
+        return tools.stream().map(tool -> tomlString(tool) + "={enabled=true,approval_mode=\"approve\"}")
+                .collect(joining(",", "{enabled=true,default_tools_enabled=false,tools={", "}}"));
     }
 
     /** A gateway cannot reach Codex's hosted web search, so it is off there whatever the session may do. */
@@ -377,7 +401,8 @@ final class CodexLaunchProfile
             Optional<String> gatewayUrl,
             ToolServer toolServer,
             boolean apiKeyLogin,
-            List<McpServer> mcpServers)
+            List<McpServer> mcpServers,
+            Map<String, List<String>> appTools)
     {
         Options
         {
@@ -394,6 +419,18 @@ final class CodexLaunchProfile
             mcpServers = ImmutableList.copyOf(mcpServers);
             checkArgument(mcpServers.isEmpty() || !textOnly, "A text-only Codex profile has no MCP servers");
             checkArgument(mcpServers.stream().noneMatch(server -> server.name().equals(toolServer.name())), "An MCP server is named like the tool server: %s", toolServer.name());
+            appTools = ImmutableMap.copyOf(appTools);
+            checkArgument(appTools.isEmpty() || !textOnly, "A text-only Codex profile has no app tools");
+            checkArgument(appTools.isEmpty() || (deepSeek.isEmpty() && gatewayUrl.isEmpty() && !apiKeyLogin), "Only a ChatGPT sign-in reaches apps");
+            // An app ID is a bare TOML key in the launch flags.
+            checkArgument(appTools.keySet().stream().allMatch(app -> app.matches("[A-Za-z0-9_-]+")), "An app ID is not a bare key: %s", appTools.keySet());
+        }
+
+        Options(ChildProfile childProfile, boolean textOnly, List<String> fixedWritableRoots, boolean network, boolean webSearch, boolean readOnlySubagents,
+                boolean asksUser, Optional<DeepSeekProfile> deepSeek, Optional<String> gatewayUrl, ToolServer toolServer, boolean apiKeyLogin, List<McpServer> mcpServers)
+        {
+            this(childProfile, textOnly, fixedWritableRoots, network, webSearch, readOnlySubagents, asksUser, deepSeek, gatewayUrl, toolServer, apiKeyLogin, mcpServers,
+                    ImmutableMap.of());
         }
 
         Options(ChildProfile childProfile, boolean textOnly, List<String> fixedWritableRoots, boolean network, boolean webSearch, boolean readOnlySubagents,

@@ -14,10 +14,13 @@
 package io.github.shiftinglabs.codej;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static com.google.common.base.Preconditions.checkArgument;
@@ -48,6 +51,8 @@ import static java.util.Objects.requireNonNull;
  * @param approveEveryEdit whether every file edit goes to {@code approvals} first, even inside the working directory
  * @param fixedSandbox whether nothing during the session can widen its sandbox
  * @param mcpServers MCP servers the agent connects to with its own client, with distinct names
+ * @param appTools the only tools of the apps the agent's own account has connected that the agent may call, by app ID; every other
+ *        app stays off. Codex signed in with ChatGPT runs them; other agents refuse a session that names any
  */
 public record SessionOptions(
         Path workingDirectory,
@@ -69,13 +74,15 @@ public record SessionOptions(
         boolean approveEveryCommand,
         boolean approveEveryEdit,
         boolean fixedSandbox,
-        List<McpServer> mcpServers)
+        List<McpServer> mcpServers,
+        Map<String, List<String>> appTools)
 {
     /**
-     * Creates options; copies {@code tools} and {@code mcpServers}.
+     * Creates options; copies {@code tools}, {@code mcpServers} and {@code appTools}.
      *
      * @throws IllegalArgumentException when {@code workingDirectory} or a path in {@code writableRoots} or {@code deniedReads} is
-     *         relative, two tools or two MCP servers share a name, a denied command is blank, or {@code approvalTimeout} is not positive
+     *         relative, two tools or two MCP servers share a name, a denied command, app ID or app tool name is blank, an app names no
+     *         tools, or {@code approvalTimeout} is not positive
      */
     public SessionOptions
     {
@@ -100,6 +107,47 @@ public record SessionOptions(
         mcpServers = ImmutableList.copyOf(mcpServers);
         checkArgument(mcpServers.stream().map(McpServer::name).distinct().count() == mcpServers.size(), "MCP server names must differ: %s",
                 mcpServers.stream().map(McpServer::name).collect(toImmutableList()));
+        appTools = appTools.entrySet().stream().collect(ImmutableMap.toImmutableMap(Map.Entry::getKey, entry -> ImmutableList.copyOf(entry.getValue())));
+        appTools.forEach((app, names) -> {
+            checkArgument(!app.isBlank(), "An app ID is blank");
+            checkArgument(!names.isEmpty() && names.stream().noneMatch(String::isBlank), "App %s names no tools or a blank one", app);
+        });
+    }
+
+    /**
+     * Creates options without app tools.
+     *
+     * @param workingDirectory see {@link #workingDirectory()}
+     * @param access see {@link #access()}
+     * @param network see {@link #network()}
+     * @param model see {@link #model()}
+     * @param effort see {@link #effort()}
+     * @param instructions see {@link #instructions()}
+     * @param tools see {@link #tools()}
+     * @param approvals see {@link #approvals()}
+     * @param approvalTimeout see {@link #approvalTimeout()}
+     * @param questions see {@link #questions()}
+     * @param writableRoots see {@link #writableRoots()}
+     * @param deniedCommands see {@link #deniedCommands()}
+     * @param deniedReads see {@link #deniedReads()}
+     * @param webSearch see {@link #webSearch()}
+     * @param commits see {@link #commits()}
+     * @param subagents see {@link #subagents()}
+     * @param approveEveryCommand see {@link #approveEveryCommand()}
+     * @param approveEveryEdit see {@link #approveEveryEdit()}
+     * @param fixedSandbox see {@link #fixedSandbox()}
+     * @param mcpServers see {@link #mcpServers()}
+     * @deprecated use {@link #in(Path)}; this constructor predates {@code appTools}
+     */
+    @Deprecated
+    public SessionOptions(
+            Path workingDirectory, Access access, boolean network, Optional<String> model, Optional<String> effort, Optional<String> instructions,
+            List<Tool> tools, ApprovalHandler approvals, Duration approvalTimeout, Optional<QuestionHandler> questions, List<Path> writableRoots,
+            List<String> deniedCommands, List<Path> deniedReads, boolean webSearch, boolean commits, Subagents subagents, boolean approveEveryCommand,
+            boolean approveEveryEdit, boolean fixedSandbox, List<McpServer> mcpServers)
+    {
+        this(workingDirectory, access, network, model, effort, instructions, tools, approvals, approvalTimeout, questions, writableRoots, deniedCommands,
+                deniedReads, webSearch, commits, subagents, approveEveryCommand, approveEveryEdit, fixedSandbox, mcpServers, ImmutableMap.of());
     }
 
     /**
@@ -134,7 +182,7 @@ public record SessionOptions(
             boolean approveEveryEdit, boolean fixedSandbox)
     {
         this(workingDirectory, access, network, model, effort, instructions, tools, approvals, approvalTimeout, questions, writableRoots, deniedCommands,
-                deniedReads, webSearch, commits, subagents, approveEveryCommand, approveEveryEdit, fixedSandbox, ImmutableList.of());
+                deniedReads, webSearch, commits, subagents, approveEveryCommand, approveEveryEdit, fixedSandbox, ImmutableList.of(), ImmutableMap.of());
     }
 
     /** Whether a session's agent may start subagents. */
@@ -178,6 +226,7 @@ public record SessionOptions(
         private final ImmutableList.Builder<String> deniedCommands = ImmutableList.builder();
         private final ImmutableList.Builder<Path> deniedReads = ImmutableList.builder();
         private final ImmutableList.Builder<McpServer> mcpServers = ImmutableList.builder();
+        private final Map<String, List<String>> appTools = new LinkedHashMap<>();
         private boolean webSearch;
         private boolean commits;
         private Subagents subagents = Subagents.ALLOWED;
@@ -271,6 +320,20 @@ public record SessionOptions(
         public Builder mcpServer(McpServer server)
         {
             mcpServers.add(server);
+            return this;
+        }
+
+        /**
+         * Lets the agent call {@code tools} of one app its own account has connected, such as a ChatGPT app in Codex; the first call
+         * turns every other app off. Only Codex signed in with ChatGPT runs them, with no approval asked.
+         *
+         * @param app the app's ID, such as {@code asdk_app_...}
+         * @param tools the tools' names as the app lists them, such as {@code slack.slack_read_channel}; they replace any named before
+         * @return this builder
+         */
+        public Builder appTools(String app, List<String> tools)
+        {
+            appTools.put(requireNonNull(app, "app is null"), ImmutableList.copyOf(tools));
             return this;
         }
 
@@ -427,14 +490,14 @@ public record SessionOptions(
          * Builds the options.
          *
          * @return the options
-         * @throws IllegalArgumentException when two tools or two MCP servers share a name, a path is relative, a denied command is
-         *         blank, or the approval timeout is not positive
+         * @throws IllegalArgumentException when two tools or two MCP servers share a name, a path is relative, a denied command, app ID
+         *         or app tool name is blank, an app names no tools, or the approval timeout is not positive
          */
         public SessionOptions build()
         {
             return new SessionOptions(workingDirectory, access, network, model, effort, instructions, tools.build(), approvals, approvalTimeout, questions,
                     writableRoots.build(), deniedCommands.build(), deniedReads.build(), webSearch, commits, subagents, approveEveryCommand, approveEveryEdit,
-                    fixedSandbox, mcpServers.build());
+                    fixedSandbox, mcpServers.build(), appTools);
         }
     }
 }
