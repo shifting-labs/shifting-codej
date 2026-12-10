@@ -44,6 +44,15 @@ public enum SessionAccess
      */
     TOOLS_ONLY;
 
+    /** Whether this level permits reading the checkout. */
+    public boolean hasCheckoutAccess()
+    {
+        return switch (this) {
+            case FULL, READ_ONLY, REVIEW_READ_ONLY -> true;
+            case TEXT_ONLY, TOOLS_ONLY -> false;
+        };
+    }
+
     /** Whether this level withholds the capability to change the worktree. */
     public boolean restricted()
     {

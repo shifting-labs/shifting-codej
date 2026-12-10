@@ -26,7 +26,6 @@ import io.github.shiftinglabs.codej.cli.driver.SessionAccess;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
@@ -38,13 +37,12 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
 import static java.util.Objects.requireNonNull;
 
-/** Launch policy shared by Antigravity metadata probes and ACP sessions. */
+/** Agent configuration and supported permissions for the Antigravity CLI. */
 final class AntigravityPolicy
 {
     static final String READER = "codej-reader";
     static final String TOOL_SERVER = "codej_session";
     private static final ObjectMapper JSON = new ObjectMapper().registerModule(new Jdk8Module());
-    private static final Path SANDBOX = Path.of("/usr/bin/sandbox-exec");
     private static final String AGENT = """
             ---
             name: %s
@@ -55,32 +53,8 @@ final class AntigravityPolicy
             inheritMcp: false
             inheritCustomizations: false
             commandExecutionPolicy: off
-            %s---
-            %s
-            """;
-
-    static final String PROTECTED_READS = """
-            (deny file-read* file-read-data (regex #"/[._][aA][gG][eE][nN][tT][sS]?(/|$)" #"/[.]ssh(/|$)" #"/[.]config/gh(/|$)" #"/[.]git-credentials$" #"/[.]netrc$"))
-            (deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.securityd.xpc"))
-            """;
-    private static final String READ_TOOL = "tools:\n  - read_file\n";
-
-    // The provider needs its own network connection and local session store. Only the writer gets checkout writes.
-    private static final String PROFILE = """
-            (version 1)
-            (allow default)
-            (deny file-read-data)
-            (allow file-read-data
-                %s(subpath (param "PROFILE")) (literal (param "EXECUTABLE"))
-                (literal "/") (subpath "/System/Library") (subpath "/System/Cryptexes") (subpath "/usr/lib") (subpath "/usr/share")
-                (subpath "/usr/bin") (subpath "/bin") (subpath "/sbin") (subpath "/dev")
-                (subpath "/private/etc") (subpath "/Library/Preferences") (subpath "/private/var/run"))
-            (deny file-write*)
-            (allow file-write* (subpath (param "PROFILE")) (literal "/dev/null"))
-            %s
-            (deny file-write-unlink (literal (param "PROFILE")) (literal (param "GEMINI")) (literal (param "CLI")))
-            (deny file-write* (literal (param "SETTINGS")) (subpath (param "CONFIG")))
-            (deny file-link)
+            tools:%s
+            ---
             %s
             """;
 
@@ -90,12 +64,11 @@ final class AntigravityPolicy
     {
         requireNonNull(context, "context is null");
         var scope = context.scope();
-        if (scope.policy() != AgentPermissionPolicy.AUTO || context.access() == SessionAccess.REVIEW_READ_ONLY ||
-                context.restricted() && (scope.network() || scope.commits() || !scope.writableRoots().isEmpty() ||
-                        scope.approveEveryCommand() || scope.approveEveryEdit()) ||
-                scope.webSearch() || !scope.unsandboxedCommands().isEmpty() || !scope.unixSockets().isEmpty() ||
-                !scope.reviewerRules().isEmpty() || !scope.reviewerContext().isEmpty() || scope.reviewSandboxedCommands() ||
-                scope.review() || scope.publicationProtected()) {
+        boolean needsWorkspaceWrite = scope.network() || scope.commits() || !scope.writableRoots().isEmpty() || scope.approveEveryCommand() || scope.approveEveryEdit();
+        boolean needsReviewer = context.access() == SessionAccess.REVIEW_READ_ONLY || scope.review() || scope.reviewSandboxedCommands() ||
+                !scope.reviewerRules().isEmpty() || !scope.reviewerContext().isEmpty();
+        if (scope.policy() != AgentPermissionPolicy.AUTO || (context.restricted() && needsWorkspaceWrite) || needsReviewer ||
+                scope.webSearch() || !scope.unsandboxedCommands().isEmpty() || !scope.unixSockets().isEmpty() || scope.publicationProtected()) {
             throw new AgentUnavailableException("Antigravity CLI does not support the requested permission scope");
         }
         if (!context.restricted() && context.sessionTools().stream().anyMatch(tool -> tool.name().equals(AntigravityCommands.NAME))) {
@@ -126,23 +99,18 @@ final class AntigravityPolicy
         Optional<String> key = Optional.ofNullable(overrides.get("GEMINI_API_KEY"));
         key.ifPresent(value -> environment.put("GEMINI_API_KEY", value));
         CliSettings settings = new CliSettings("", "request-review", false, true, permissions, key.map(_ -> "gemini"));
-        writeAgent(profile, READER, READ_TOOL, "Read files in the checkout to answer the user's request.");
+        writeAgent(profile, READER, ImmutableList.of("read_file"), "Read files in the checkout to answer the user's request.");
         writePolicy(cli.resolve("settings.json"), JSON.writeValueAsBytes(settings));
         return environment.buildOrThrow();
     }
 
     static String agentName(AgentSessionContext context)
     {
-        if (!hasCheckoutTools(context.access())) {
+        if (!context.access().hasCheckoutAccess()) {
             return "codej-tools";
         }
         String role = context.restricted() ? READER : "codej-writer";
         return context.asksUser() ? role + "-questions" : role;
-    }
-
-    private static boolean hasCheckoutTools(SessionAccess access)
-    {
-        return access != SessionAccess.TOOLS_ONLY && access != SessionAccess.TEXT_ONLY;
     }
 
     static void prepareAgent(Path home, AgentSessionContext context)
@@ -152,25 +120,29 @@ final class AntigravityPolicy
         if (name.equals(READER)) {
             return;
         }
-        if (!hasCheckoutTools(context.access())) {
-            writeAgent(home.toRealPath(), name, "tools: []\n", "Answer using the conversation and any tools provided by the host.");
+        if (!context.access().hasCheckoutAccess()) {
+            writeAgent(home.toRealPath(), name, ImmutableList.of(), "Answer using the conversation and any tools provided by the host.");
             return;
         }
-        String tools = READ_TOOL + (context.restricted() ? "" : "  - write_file\n  - edit_file\n");
-        if (context.asksUser()) {
-            tools += "  - ask_question\n";
+        var tools = ImmutableList.<String>builder().add("read_file");
+        String instructions = "Read files in the checkout.";
+        if (!context.restricted()) {
+            tools.add("write_file", "edit_file");
+            instructions = "Read and edit files in the checkout. Use the " + AntigravityCommands.NAME + " tool to run build and test commands.";
         }
-        String role = context.restricted() ? "Read files in the checkout." :
-                "Read and edit files in the checkout. Use the " + AntigravityCommands.NAME + " tool to run build and test commands.";
-        writeAgent(home.toRealPath(), name, tools, role);
+        if (context.asksUser()) {
+            tools.add("ask_question");
+        }
+        writeAgent(home.toRealPath(), name, tools.build(), instructions);
     }
 
-    private static void writeAgent(Path home, String name, String tools, String instructions)
+    private static void writeAgent(Path home, String name, List<String> tools, String instructions)
             throws IOException
     {
         Path agents = privateDirectory(home.resolve(".gemini/config/agents"));
         Path agent = privateDirectory(agents.resolve(name));
-        writePolicy(agent.resolve("agent.md"), AGENT.formatted(name, tools, instructions).getBytes(StandardCharsets.UTF_8));
+        String toolList = tools.isEmpty() ? " []" : "\n  - " + String.join("\n  - ", tools);
+        writePolicy(agent.resolve("agent.md"), AGENT.formatted(name, toolList, instructions).getBytes(StandardCharsets.UTF_8));
     }
 
     private static void writePolicy(Path file, byte[] contents)
@@ -191,99 +163,16 @@ final class AntigravityPolicy
     {
         var command = ImmutableList.<String>builder()
                 .add(binary, "acp", "--sandbox", "--agent", agentName(context), "--include-default-customizations=false", "--disable-telemetry");
-        if (!context.sessionTools().isEmpty() || !context.restricted()) {
+        if (usesToolServer(context)) {
             // Antigravity only connects to editor-supplied HTTP MCP servers in this mode.
             command.add("--process-per-session");
         }
         return command.build();
     }
 
-    static List<String> command(List<String> argv, Path home, Path worktree, SessionAccess access, List<String> deniedReads)
-            throws IOException
+    static boolean usesToolServer(AgentSessionContext context)
     {
-        if (!Files.isExecutable(SANDBOX)) {
-            throw new AgentUnavailableException("Antigravity CLI requires macOS Seatbelt for checkout access");
-        }
-        if (argv.contains("acp")) {
-            checkDirectories(home, worktree);
-        }
-        Path profile = home.toAbsolutePath().normalize().toRealPath();
-        Path workspace = worktree.toRealPath();
-        Path executable = Path.of(argv.getFirst());
-        if (!executable.isAbsolute()) {
-            throw new AgentUnavailableException("Antigravity CLI requires a resolved executable path");
-        }
-        Path gemini = profile.resolve(".gemini");
-        Path cli = gemini.resolve("antigravity-cli");
-        String workspaceWrites = access == SessionAccess.FULL ? """
-                (allow file-write* (subpath (param "WORKTREE")))
-                (deny file-write* (literal (param "WORKTREE")) (subpath (param "GIT_DIR")) (regex #"/[.][gG][iI][tT](/|$)"))
-                """ : "";
-        String workspaceReads = hasCheckoutTools(access) ? "(subpath (param \"WORKTREE\")) " : "";
-        String profileRules = PROFILE.formatted(workspaceReads, workspaceWrites, PROTECTED_READS) + denyReads(deniedReads);
-        return ImmutableList.<String>builder()
-                .add(SANDBOX.toString(), "-D", "PROFILE=" + profile, "-D", "WORKTREE=" + workspace,
-                        "-D", "GIT_DIR=" + workspace.resolve(".git"), "-D", "GEMINI=" + gemini, "-D", "CLI=" + cli, "-D", "CONFIG=" + gemini.resolve("config"),
-                        "-D", "SETTINGS=" + cli.resolve("settings.json"), "-D", "EXECUTABLE=" + executable.toRealPath(),
-                        "-p", profileRules)
-                .addAll(argv)
-                .build();
-    }
-
-    static void checkDirectories(Path home, Path worktree)
-            throws IOException
-    {
-        Path workspace = worktree.toRealPath();
-        Path profile = canonicalPath(home);
-        if (profile.startsWith(workspace) || workspace.startsWith(profile)) {
-            throw new AgentUnavailableException("Antigravity CLI needs its private profile outside the checkout");
-        }
-    }
-
-    static Path canonicalPath(Path path)
-            throws IOException
-    {
-        Path absolute = path.toAbsolutePath().normalize();
-        Path parent = absolute;
-        while (true) {
-            try {
-                return parent.toRealPath().resolve(parent.relativize(absolute));
-            }
-            catch (NoSuchFileException e) {
-                if (Files.isSymbolicLink(parent) || parent.getParent() == null) {
-                    throw e;
-                }
-                parent = parent.getParent();
-            }
-        }
-    }
-
-    static String denyReads(List<String> deniedReads)
-            throws IOException
-    {
-        StringBuilder rules = new StringBuilder();
-        for (String denied : deniedReads) {
-            Path path = Path.of(denied);
-            if (!path.isAbsolute()) {
-                throw new AgentUnavailableException("Antigravity denyRead requires an absolute path");
-            }
-            Path target = canonicalPath(path);
-            rules.append("(deny file-read* file-read-data file-write* (subpath ").append(quote(target)).append("))\n");
-            // A writable ancestor could otherwise be renamed, moving a denied file out of the rule.
-            for (Path parent = target.getParent(); parent != null; parent = parent.getParent()) {
-                rules.append("(deny file-write-unlink (literal ").append(quote(parent)).append("))\n");
-            }
-        }
-        return rules.toString();
-    }
-
-    static String quote(Path path)
-    {
-        String value = path.toString();
-        if (value.chars().anyMatch(character -> character < 32 || character == 127)) {
-            throw new AgentUnavailableException("Control characters are unsupported in Antigravity sandbox paths");
-        }
-        return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+        return !context.sessionTools().isEmpty() || !context.restricted();
     }
 
     private static Path privateDirectory(Path path)

@@ -27,7 +27,6 @@ import io.github.shiftinglabs.codej.cli.driver.AgentSessionOpenException;
 import io.github.shiftinglabs.codej.cli.driver.AgentSessionRef;
 import io.github.shiftinglabs.codej.cli.driver.AgentUnavailableException;
 import io.github.shiftinglabs.codej.cli.driver.ProviderModel;
-import io.github.shiftinglabs.codej.cli.driver.SessionAccess;
 import io.github.shiftinglabs.codej.cli.mcp.PermissionBroker;
 import io.github.shiftinglabs.codej.cli.process.ProcessOwner;
 import io.github.shiftinglabs.codej.cli.process.ProcessSpec;
@@ -271,7 +270,7 @@ public final class AntigravityCliDriver
             throws IOException, InterruptedException
     {
         ProcessSpec spec = new ProcessSpec(new ProcessOwner(ProcessOwner.Kind.CLI_PROBE, "antigravity-cli"),
-                AntigravityPolicy.command(ImmutableList.of(binary, argument), home, home, SessionAccess.READ_ONLY, ImmutableList.of()), home, environment,
+                AntigravitySandbox.probeCommand(binary, argument, home), home, environment,
                 OptionalInt.of(OUTPUT_LIMIT), OUTPUT_LIMIT, PROBE_TIMEOUT, STOP_GRACE);
         return ProviderCli.run(supervisor, spec, label());
     }
@@ -289,7 +288,7 @@ public final class AntigravityCliDriver
         });
         AntigravityPolicy.validate(context);
         try {
-            AntigravityCommands.validatePaths(context, home);
+            AntigravitySandbox.validatePaths(context, home);
         }
         catch (IOException failure) {
             throw new AgentUnavailableException("Unable to verify Antigravity permission paths", failure);
@@ -303,7 +302,7 @@ public final class AntigravityCliDriver
         requireNonNull(events, "events is null");
         Object token = new Object();
         try {
-            AntigravityPolicy.checkDirectories(home, context.worktree());
+            AntigravitySandbox.checkDirectories(home, context.worktree());
             if (!checked) {
                 AgentProviderStatus status = probe();
                 if (!status.available()) {
@@ -382,7 +381,7 @@ public final class AntigravityCliDriver
             Map<String, String> environment = environment();
             AntigravityPolicy.prepareAgent(home, context);
             List<String> command = AntigravityPolicy.acpCommand(binary, context);
-            List<String> argv = AntigravityPolicy.command(command, home, context.worktree(), context.access(), context.scope().sessionDeniedReads());
+            List<String> argv = AntigravitySandbox.sessionCommand(command, home, context.worktree(), context.scope());
             return new ProcessSpec(new ProcessOwner(ProcessOwner.Kind.DISCUSSION, context.taskId()), argv, context.worktree().toRealPath(),
                     environment, OptionalInt.empty(), OUTPUT_LIMIT, Duration.ZERO, STOP_GRACE);
         }

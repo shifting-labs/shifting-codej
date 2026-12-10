@@ -16,6 +16,7 @@ package io.github.shiftinglabs.codej.cli.antigravity;
 import com.google.common.base.Ascii;
 import com.google.common.collect.ImmutableList;
 import io.github.shiftinglabs.codej.McpServer;
+import io.github.shiftinglabs.codej.Tool;
 import io.github.shiftinglabs.codej.cli.ProviderInstructions;
 import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.AgentCapabilities;
 import io.github.shiftinglabs.codej.cli.antigravity.AcpProtocol.AntigravityMetadata;
@@ -129,8 +130,7 @@ final class AntigravitySession
     private volatile AcpTurn turn;
     private volatile boolean saved;
     private AcpClient client;
-    private Optional<McpRegistration> registration = Optional.empty();
-    private Optional<AntigravityCommands> commands = Optional.empty();
+    private Optional<SessionTools> sessionTools = Optional.empty();
     private List<ConfigOption> configOptions;
     private List<ModelOption> models;
     private boolean canCloseSession;
@@ -167,21 +167,10 @@ final class AntigravitySession
         ProcessSpec spec = launch.get();
         checkout = spec.workingDirectory();
         redactor = SecretRedactor.fromEnvironment(spec.environment());
-        if (!context.sessionTools().isEmpty() || !context.restricted()) {
-            if (!context.restricted()) {
-                commands = Optional.of(new AntigravityCommands(supervisor, spec, context.scope(), context.runtimeDirectory()));
-            }
-            registration = permissions.registerSessionTools(context.taskId(), checkout, context.scope(), context.approvals(), redactor, context.sessionTools(),
-                    commands.map(runner -> AntigravityCommands.tool(arguments -> {
-                        AcpTurn current = turn;
-                        if (current == null || current.terminal) {
-                            throw new AgentUnavailableException("No Antigravity turn is accepting commands");
-                        }
-                        return runner.run(arguments, current.source, redactor, current::ask);
-                    })));
-            redactor = redactor.withSecret(registration.orElseThrow().token());
-        }
         try {
+            if (AntigravityPolicy.usesToolServer(context)) {
+                registerTools(spec);
+            }
             client = new AcpClient(supervisor, spec, redactor, this::update, this::request);
             Optional<ElicitationCapability> elicitation = context.asksUser() ? Optional.of(new ElicitationCapability(new FormCapability())) : Optional.empty();
             Initialize initialize = new Initialize(1, new ClientCapabilities(elicitation), new ClientInfo("shifting-codej", "1"));
@@ -202,14 +191,7 @@ final class AntigravitySession
                 metadata = Optional.of(new Metadata<>(Optional.of(extension)));
             }
             ImmutableList.Builder<McpServerSetup> servers = ImmutableList.builder();
-            if (registration.isPresent()) {
-                if (!capabilities.supportsHttpTools()) {
-                    throw new AgentUnavailableException("Antigravity does not support ACP HTTP host tools");
-                }
-                McpRegistration tools = registration.orElseThrow();
-                var authorization = new HttpHeader("Authorization", "Bearer " + tools.token());
-                servers.add(new HttpMcpServer(AntigravityPolicy.TOOL_SERVER, tools.endpoint(), ImmutableList.of(authorization)));
-            }
+            sessionTools.ifPresent(tools -> servers.add(tools.server(capabilities)));
             for (McpServer server : context.mcpServers()) {
                 if (server.name().equals(AntigravityPolicy.TOOL_SERVER)) {
                     throw new AgentUnavailableException("An MCP server is named like the SDK's tool server: " + server.name());
@@ -255,8 +237,8 @@ final class AntigravitySession
             models = setup.models().map(Models::availableModels).orElseGet(ImmutableList::of);
         }
         catch (RuntimeException failure) {
-            registration.ifPresent(McpRegistration::close);
-            registration = Optional.empty();
+            sessionTools.ifPresent(tools -> tools.registration().close());
+            sessionTools = Optional.empty();
             try {
                 if (client != null) {
                     client.stop();
@@ -269,6 +251,26 @@ final class AntigravitySession
             client = null;
             throw failure;
         }
+    }
+
+    private void registerTools(ProcessSpec spec)
+    {
+        Optional<AntigravityCommands> commands = context.restricted() ? Optional.empty() :
+                Optional.of(new AntigravityCommands(supervisor, spec, context));
+        McpRegistration registration = permissions.registerSessionTools(context, checkout, redactor, commands.map(this::commandTool)).orElseThrow();
+        sessionTools = Optional.of(new SessionTools(registration, commands));
+        redactor = redactor.withSecret(registration.token());
+    }
+
+    private Tool commandTool(AntigravityCommands commands)
+    {
+        return AntigravityCommands.tool(arguments -> {
+            AcpTurn current = turn;
+            if (current == null || current.terminal) {
+                throw new AgentUnavailableException("No Antigravity turn is accepting commands");
+            }
+            return commands.run(arguments, current.source, redactor, current::ask);
+        });
     }
 
     @Override
@@ -378,12 +380,12 @@ final class AntigravitySession
     {
         AcpClient child;
         AcpTurn current;
-        Optional<McpRegistration> tools;
+        Optional<SessionTools> tools;
         synchronized (this) {
             closed = true;
             child = client;
             current = turn;
-            tools = registration;
+            tools = sessionTools;
         }
         if (current != null) {
             current.cancel();
@@ -403,7 +405,7 @@ final class AntigravitySession
             }
         }
         finally {
-            if (!stopTools(tools, commands)) {
+            if (!tools.map(SessionTools::stop).orElse(true)) {
                 throw new AgentUnavailableException("Antigravity host tool callbacks could not be verified stopped");
             }
         }
@@ -415,13 +417,22 @@ final class AntigravitySession
         }
     }
 
-    private static boolean stopTools(Optional<McpRegistration> registration, Optional<AntigravityCommands> commands)
+    private record SessionTools(McpRegistration registration, Optional<AntigravityCommands> commands)
     {
-        if (registration.isEmpty()) {
-            return true;
+        private HttpMcpServer server(AgentCapabilities capabilities)
+        {
+            if (!capabilities.supportsHttpTools()) {
+                throw new AgentUnavailableException("Antigravity does not support ACP HTTP host tools");
+            }
+            var authorization = new HttpHeader("Authorization", "Bearer " + registration.token());
+            return new HttpMcpServer(AntigravityPolicy.TOOL_SERVER, registration.endpoint(), ImmutableList.of(authorization));
         }
-        try (McpRegistration tools = registration.orElseThrow()) {
-            return tools.stopToolCallbacks(Duration.ofSeconds(3)) && commands.map(AntigravityCommands::stop).orElse(true);
+
+        private boolean stop()
+        {
+            try (registration) {
+                return registration.stopToolCallbacks(Duration.ofSeconds(3)) && commands.map(AntigravityCommands::stop).orElse(true);
+            }
         }
     }
 
@@ -430,8 +441,7 @@ final class AntigravitySession
     {
         private final ProviderTurnRef id;
         private final AcpClient child;
-        private final Optional<McpRegistration> registration = AntigravitySession.this.registration;
-        private final Optional<AntigravityCommands> commands = AntigravitySession.this.commands;
+        private final Optional<SessionTools> sessionTools = AntigravitySession.this.sessionTools;
         private final ProviderAgentEventSource source;
         private final long started = System.nanoTime();
         private final CompletableFuture<AgentTurnResult> completion = new CompletableFuture<>();
@@ -618,7 +628,7 @@ final class AntigravitySession
         {
             terminal = true;
             withdrawApprovals();
-            registration.ifPresent(tools -> tools.stopToolCallbacks(Duration.ZERO));
+            sessionTools.ifPresent(tools -> tools.registration().stopToolCallbacks(Duration.ZERO));
             String response = answer.append(held).toString();
             // Output callbacks cannot wait for their own process to drain. Complete only after the supervisor checks its tree.
             Thread.startVirtualThread(() -> {
@@ -638,7 +648,7 @@ final class AntigravitySession
                             stopped = true;
                         }
                         finally {
-                            toolsStopped = stopTools(registration, commands);
+                            toolsStopped = sessionTools.map(SessionTools::stop).orElse(true);
                         }
                         if (!toolsStopped) {
                             throw new AgentUnavailableException("Antigravity host tool callbacks could not be verified stopped");
@@ -668,8 +678,7 @@ final class AntigravitySession
                 synchronized (AntigravitySession.this) {
                     if (stopped && toolsStopped) {
                         client = null;
-                        AntigravitySession.this.registration = Optional.empty();
-                        AntigravitySession.this.commands = Optional.empty();
+                        AntigravitySession.this.sessionTools = Optional.empty();
                     }
                     else {
                         closed = true;

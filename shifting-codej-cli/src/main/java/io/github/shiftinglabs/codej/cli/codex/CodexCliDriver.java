@@ -386,15 +386,6 @@ public final class CodexCliDriver
         };
     }
 
-    /**
-     * Whether the launch turns off the shell, code and web tools: a text-only session has no tools, and a tools-only one has only
-     * the host application's. Only text-only is also ephemeral; a tools-only thread persists so its conversation can resume.
-     */
-    private static boolean shellOff(SessionAccess access)
-    {
-        return access == SessionAccess.TEXT_ONLY || access == SessionAccess.TOOLS_ONLY;
-    }
-
     static CodexLaunchProfile.ChildProfile childProfile(CodexLaunchProfile.ChildProfile configured, boolean restricted, boolean readOnlySubagents, String version)
     {
         return restricted || (readOnlySubagents && compareVersion(version, REVIEW_CHILD_GATE_MINIMUM_RELEASE).orElse(-1) < 0) ? CodexLaunchProfile.ChildProfile.NONE : configured;
@@ -459,7 +450,7 @@ public final class CodexCliDriver
             // Only sessions without a checkout strip the shell and code tools: a read-only session must
             // keep them to read the checkout at all, and is contained by its sandbox.
             CodexLaunchProfile.Options options = new CodexLaunchProfile.Options(
-                    childProfile, shellOff(access), fixedWritableRoots, network, webSearch, readOnlySubagents, asksUser, deepSeek, gateway.map(CodexGateway::baseUrl),
+                    childProfile, !access.hasCheckoutAccess(), fixedWritableRoots, network, webSearch, readOnlySubagents, asksUser, deepSeek, gateway.map(CodexGateway::baseUrl),
                     permissions.server(), openAiKey.isPresent(), mcpServers);
             return new ClientLaunch(new CodexAppServerClient(
                     supervisor,

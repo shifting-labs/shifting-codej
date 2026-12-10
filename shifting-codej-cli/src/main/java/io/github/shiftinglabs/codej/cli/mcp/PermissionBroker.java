@@ -33,6 +33,7 @@ import io.github.shiftinglabs.codej.McpServer;
 import io.github.shiftinglabs.codej.Tool;
 import io.github.shiftinglabs.codej.cli.driver.AgentApprovalHandler;
 import io.github.shiftinglabs.codej.cli.driver.AgentPermissionScope;
+import io.github.shiftinglabs.codej.cli.driver.AgentSessionContext;
 import io.github.shiftinglabs.codej.cli.driver.AgentUnavailableException;
 import io.github.shiftinglabs.codej.cli.driver.ProviderApprovalDecision;
 import io.github.shiftinglabs.codej.cli.driver.ProviderApprovalRequest;
@@ -226,7 +227,6 @@ public final class PermissionBroker
      * Registers a token for a provider that reaches this endpoint through its own MCP
      * configuration, exposing the session's tools. Empty when the session has none.
      */
-
     public Optional<McpRegistration> registerTools(
             String taskId, Path worktree, AgentPermissionScope scope, AgentApprovalHandler approvals, SecretRedactor redactor,
             List<Tool> sessionTools)
@@ -241,14 +241,20 @@ public final class PermissionBroker
      */
     public Optional<McpRegistration> registerSessionTools(
             String taskId, Path worktree, AgentPermissionScope scope, AgentApprovalHandler approvals, SecretRedactor redactor,
-            List<Tool> sessionTools, Optional<Tool> internalTool)
+            List<Tool> sessionTools, Optional<Tool> connectorTool)
     {
-        return registerTools(taskId, worktree, scope, approvals, redactor, sessionTools, true, internalTool);
+        return registerTools(taskId, worktree, scope, approvals, redactor, sessionTools, true, connectorTool);
+    }
+
+    /** Registers tracked session tools and any connector-owned tool that needs its own executor for approvals. */
+    public Optional<McpRegistration> registerSessionTools(AgentSessionContext session, Path worktree, SecretRedactor redactor, Optional<Tool> connectorTool)
+    {
+        return registerSessionTools(session.taskId(), worktree, session.scope(), session.approvals(), redactor, session.sessionTools(), connectorTool);
     }
 
     private Optional<McpRegistration> registerTools(
             String taskId, Path worktree, AgentPermissionScope scope, AgentApprovalHandler approvals, SecretRedactor redactor,
-            List<Tool> sessionTools, boolean trackCallbacks, Optional<Tool> internalTool)
+            List<Tool> sessionTools, boolean trackCallbacks, Optional<Tool> connectorTool)
     {
         requireNonNull(taskId, "taskId is null");
         requireNonNull(worktree, "worktree is null");
@@ -256,7 +262,7 @@ public final class PermissionBroker
         requireNonNull(approvals, "approvals is null");
         requireNonNull(redactor, "redactor is null");
         String token = token();
-        PermissionContext context = resolveContext(taskId, worktree, scope, approvals, redactor.withSecret(token), false, trackCallbacks, sessionTools, internalTool);
+        PermissionContext context = resolveContext(taskId, worktree, scope, approvals, redactor.withSecret(token), false, trackCallbacks, sessionTools, connectorTool);
         if (tools(context).isEmpty()) {
             return Optional.empty();
         }
@@ -354,16 +360,14 @@ public final class PermissionBroker
             boolean permissionTools,
             boolean trackCallbacks,
             List<Tool> sessionTools,
-            Optional<Tool> internalTool)
+            Optional<Tool> connectorTool)
     {
         // Claude's gate admits read-only children through this flag. Codex registers no permission tools and
         // gates its children through its own launch-time PreToolUse hook.
         boolean readOnlyChildren = permissionTools && scope.readOnlySubagents() && !scope.noSubagents();
-        var tools = ImmutableList.<Tool>builder().addAll(sessionTools);
-        internalTool.ifPresent(tools::add);
         return new PermissionContext(
-                taskId, worktree, scope, approvals, redactor, permissionTools, tools.build(), readOnlyChildren, new AtomicReference<>(),
-                trackCallbacks ? Optional.of(new ToolCallbacks()) : Optional.empty(), internalTool.map(Tool::name));
+                taskId, worktree, scope, approvals, redactor, permissionTools, sessionTools, readOnlyChildren, new AtomicReference<>(),
+                trackCallbacks ? Optional.of(new ToolCallbacks()) : Optional.empty(), connectorTool);
     }
 
     /** Combines the fixed capabilities' guidance for the session's instruction channel. */
@@ -494,8 +498,9 @@ public final class PermissionBroker
         String text;
         boolean failed = false;
         try {
-            // The internal command tool may wait for an approval that runs on the caller's executor.
-            text = invocation.execute(context.internalTool().filter(params.name()::equals).isPresent() ? Thread::startVirtualThread : toolExecutor);
+            // A connector tool may wait for an approval that runs on the host's callback executor.
+            Executor executor = tool.equals(context.connectorTool()) ? Thread::startVirtualThread : toolExecutor;
+            text = invocation.execute(executor);
         }
         catch (Exception failure) {
             text = failureReason(failure);
@@ -894,7 +899,7 @@ public final class PermissionBroker
             boolean readOnlyChildren,
             AtomicReference<CodexRootTools> codexReviewTools,
             Optional<ToolCallbacks> toolCallbacks,
-            Optional<String> internalTool)
+            Optional<Tool> connectorTool)
     {
         private PermissionContext
         {
@@ -905,8 +910,9 @@ public final class PermissionBroker
             requireNonNull(redactor, "redactor is null");
             requireNonNull(codexReviewTools, "codexReviewTools is null");
             requireNonNull(toolCallbacks, "toolCallbacks is null");
-            requireNonNull(internalTool, "internalTool is null");
-            sessionTools = ImmutableList.copyOf(sessionTools);
+            var tools = ImmutableList.<Tool>builder().addAll(sessionTools);
+            connectorTool.ifPresent(tools::add);
+            sessionTools = tools.build();
         }
     }
 

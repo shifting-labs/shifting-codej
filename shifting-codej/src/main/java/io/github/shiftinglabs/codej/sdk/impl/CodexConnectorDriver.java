@@ -30,7 +30,6 @@ import io.github.shiftinglabs.codej.cli.driver.AgentUnavailableException;
 import io.github.shiftinglabs.codej.cli.driver.ProviderModel;
 import io.github.shiftinglabs.codej.cli.driver.ProviderQuotaSnapshot;
 import io.github.shiftinglabs.codej.cli.driver.RunningTurn;
-import io.github.shiftinglabs.codej.cli.driver.SessionAccess;
 import io.github.shiftinglabs.codej.cli.mcp.PermissionBroker;
 import io.github.shiftinglabs.codej.cli.spi.ConnectorDriver;
 import io.github.shiftinglabs.codej.cli.spi.ConnectorIdentity;
@@ -163,10 +162,10 @@ public final class CodexConnectorDriver
             }
         });
         // These are the existing launch-profile checks, before readiness, catalog or MCP side effects.
-        boolean shellOff = context.access() == SessionAccess.TEXT_ONLY || context.access() == SessionAccess.TOOLS_ONLY;
-        checkArgument(!context.scope().network() || !shellOff, "A text-only Codex profile has no network");
-        checkArgument(!context.scope().webSearch() || !shellOff, "A text-only Codex profile has no web search");
-        checkArgument(!context.scope().readOnlySubagents() || (!shellOff && !context.scope().fixedSandbox()),
+        boolean hasCheckoutAccess = context.access().hasCheckoutAccess();
+        checkArgument(!context.scope().network() || hasCheckoutAccess, "A text-only Codex profile has no network");
+        checkArgument(!context.scope().webSearch() || hasCheckoutAccess, "A text-only Codex profile has no web search");
+        checkArgument(!context.scope().readOnlySubagents() || (hasCheckoutAccess && !context.scope().fixedSandbox()),
                 "A text-only or fixed Codex profile cannot gate read-only subagents");
     }
 

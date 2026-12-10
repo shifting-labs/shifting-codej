@@ -63,13 +63,26 @@ mcp_call() {
         --data '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":'"$1"'}' "$endpoint"
 }
 
-command_tool() {
+check_lookup_tool() {
+    reply=$(mcp_call '{"name":"lookup","arguments":{"key":"alpha"}}')
+    case "$reply" in *'"text":"looked up alpha"'*) ;; *) fixture_error "Host lookup failed" ;; esac
+}
+
+expect_command_result() {
     reply=$(mcp_call '{"name":"codej_run_command","arguments":{"argv":'"$1"'}}')
-    if ! printf '%s\n' "$reply" | grep -qF "$2"; then
-        command=$(printf '%s' "$1" | tr -cd '[:alnum:] ./,:' | cut -c1-100)
-        diagnostic=$(printf '%s' "$reply" | tr -cd '[:alnum:] ./,:' | tail -c 360)
-        fixture_error "Unexpected result for $command. $diagnostic"
-    fi
+    case "$reply" in *"$2"*) return 0 ;; esac
+    command=$(printf '%s' "$1" | tr -cd '[:alnum:] ./,:' | cut -c1-100)
+    diagnostic=$(printf '%s' "$reply" | tr -cd '[:alnum:] ./,:' | tail -c 360)
+    fixture_error "Unexpected result for $command. $diagnostic"
+}
+
+expect_command_exit() {
+    expect_command_result "$2" '"exitCode\":'"$1,"
+}
+
+finish_turn() {
+    text_update "$1"
+    result='{"stopReason":"end_turn"}'
 }
 
 while IFS= read -r frame; do
@@ -113,8 +126,7 @@ while IFS= read -r frame; do
         *'"method":"session/prompt"'*'"text":"write-auto"'*)
             [ "$agent" = codej-writer ] && [ "$mode" = accept-edits ] || exit 1
             printf 'automatic\n' > auto.txt
-            text_update "Automatic edit"
-            result='{"stopReason":"end_turn"}' ;;
+            finish_turn "Automatic edit" ;;
         *'"method":"session/prompt"'*'"text":"write-reviewed"'*)
             [ "$agent" = codej-writer ] && [ "$mode" = default ] || fixture_error "Expected workspace-write review mode"
             permission allowed.txt allow
@@ -125,8 +137,7 @@ while IFS= read -r frame; do
             if (printf 'unexpected\n' > ../outside.txt) 2>/dev/null; then fixture_error "Outside edit succeeded"; fi
             if (printf 'unexpected\n' > outside-link) 2>/dev/null; then fixture_error "Symlink edit succeeded"; fi
             if (printf 'unexpected\n' > .git/config) 2>/dev/null; then fixture_error "Git metadata edit succeeded"; fi
-            text_update "Reviewed edit"
-            result='{"stopReason":"end_turn"}' ;;
+            finish_turn "Reviewed edit" ;;
         *'"method":"session/prompt"'*'"text":"use-host-tool"'*)
             case "$launch" in *' --process-per-session '*) ;; *) exit 1 ;; esac
             [ "$elicitation" = enabled ] && [ -n "$endpoint" ] && [ -n "$authorization" ] || exit 1
@@ -138,61 +149,53 @@ while IFS= read -r frame; do
             for denied in denied-read.txt denied-alias; do
                 if cat "$denied" >/dev/null 2>&1; then fixture_error "Read a denied file"; fi
             done
-            reply=$(curl --max-time 5 -fsS -H "Authorization: $authorization" -H "Content-Type: application/json" \
-                --data '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"lookup","arguments":{"key":"alpha"}}}' "$endpoint")
-            case "$reply" in *'"text":"looked up alpha"'*) ;; *) exit 1 ;; esac
+            check_lookup_tool
             printf '{"jsonrpc":"2.0","id":91,"method":"elicitation/create","params":{"sessionId":"%s","mode":"form","message":"Choose a plan","requestedSchema":{"type":"object","properties":{"plan":{"type":"string","title":"Which plan?","oneOf":[{"const":"fast","title":"Fast plan"},{"const":"slow","title":"Slow plan"}]}},"required":["plan"]}}}\n' "$session_id"
             IFS= read -r answer
             case "$answer" in *'"id":91,'*'"action":"accept"'*'"plan":"fast"'*) ;; *) exit 1 ;; esac
-            text_update "Tool and question complete"
-            result='{"stopReason":"end_turn"}' ;;
+            finish_turn "Tool and question complete" ;;
         *'"method":"session/prompt"'*'"text":"run-commands"'*)
-            command_tool '["/usr/bin/make","test"]' '"exitCode\":0'
-            command_tool '["/bin/cp","built.txt","../granted/copied.txt"]' '"exitCode\":0'
-            command_tool '["/bin/cp","built.txt","../outside.txt"]' '"exitCode\":1'
-            command_tool '["/usr/bin/touch","denied-command.txt"]' 'Command is denied'
-            command_tool '["/bin/cp","built.txt","unapproved.txt"]' 'Command approval was denied'
-            command_tool '["/bin/cat","denied-read.txt"]' '"exitCode\":1'
-            command_tool '["/usr/bin/printenv","GEMINI_API_KEY"]' '"exitCode\":1'
-            text_update "Commands complete"
-            result='{"stopReason":"end_turn"}' ;;
+            expect_command_exit 0 '["/usr/bin/make","test"]'
+            expect_command_exit 0 '["/bin/cp","built.txt","../granted/copied.txt"]'
+            expect_command_exit 1 '["/bin/cp","built.txt","../outside.txt"]'
+            expect_command_result '["/usr/bin/touch","denied-command.txt"]' 'Command is denied'
+            expect_command_result '["/bin/cp","built.txt","unapproved.txt"]' 'Command approval was denied'
+            expect_command_exit 1 '["/bin/cat","denied-read.txt"]'
+            expect_command_exit 1 '["/usr/bin/printenv","GEMINI_API_KEY"]'
+            finish_turn "Commands complete" ;;
         *'"method":"session/prompt"'*'"text":"command-network-'*)
-            expected='"exitCode\":0'
-            case "$frame" in *'"text":"command-network-off"'*) expected='"exitCode\":7' ;; esac
-            command_tool '["/usr/bin/curl","--noproxy","*","--max-time","3","-s","-o","/dev/null","'"$endpoint"'"]' "$expected"
-            text_update "Network check complete"
-            result='{"stopReason":"end_turn"}' ;;
+            expected_exit=0
+            case "$frame" in *'"text":"command-network-off"'*) expected_exit=7 ;; esac
+            expect_command_exit "$expected_exit" '["/usr/bin/curl","--noproxy","*","--max-time","3","-s","-o","/dev/null","'"$endpoint"'"]'
+            finish_turn "Network check complete" ;;
         *'"method":"session/prompt"'*'"text":"hold-command"'*)
             mcp_call '{"name":"codej_run_command","arguments":{"argv":["/bin/sh","-c","echo $$ > command.tmp; /bin/mv command.tmp command.pid; exec /bin/sleep 90"]}}' >/dev/null 2>&1 &
             continue ;;
         *'"method":"session/prompt"'*'"text":"local-commit"'*)
-            command_tool '["git","add","change.txt"]' '"exitCode\":0'
-            command_tool '["git","commit","-m","Local task"]' '"exitCode\":0'
-            command_tool '["git","update-ref","refs/remotes/origin/main","HEAD"]' '"exitCode\":128'
-            command_tool '["/bin/cp","change.txt","../main/foreign.txt"]' '"exitCode\":1'
-            text_update "Local commit complete"
-            result='{"stopReason":"end_turn"}' ;;
+            expect_command_exit 0 '["git","add","change.txt"]'
+            expect_command_exit 0 '["git","commit","-m","Local task"]'
+            expect_command_exit 128 '["git","update-ref","refs/remotes/origin/main","HEAD"]'
+            expect_command_exit 1 '["/bin/cp","change.txt","../main/foreign.txt"]'
+            finish_turn "Local commit complete" ;;
         *'"method":"session/prompt"'*'"text":"mcp-servers"'*)
             for expected in '"name":"docs"' '"url":"https://mcp.example.com/mcp"' '"type":"http"' '{"name":"X-Api-Key","value":"header-secret"}' \
                     '"name":"catalog","command":"/usr/local/bin/catalog","args":["--stdio"],"env":[{"name":"CATALOG_TOKEN","value":"env-secret"}]'; do
                 case "$setup" in *"$expected"*) ;; *) fixture_error "Missing MCP server setup: $expected" ;; esac
             done
-            text_update "MCP servers received"
-            result='{"stopReason":"end_turn"}' ;;
+            finish_turn "MCP servers received" ;;
         *'"method":"session/prompt"'*'"text":"tools-only"'*|*'"method":"session/prompt"'*'"text":"text-only"'*)
             [ "$agent" = codej-tools ] && [ -z "$mode" ] || fixture_error "Expected tools-only agent"
-            grep -qF 'tools: []' "$agent_file" && grep -qF 'commandExecutionPolicy: off' "$agent_file"
+            grep -qF 'tools: []' "$agent_file" || fixture_error "Expected empty native tool list"
+            grep -qF 'commandExecutionPolicy: off' "$agent_file" || fixture_error "Expected native commands disabled"
             if cat protected.txt >/dev/null 2>&1; then fixture_error "Tools-only checkout read succeeded"; fi
             if (printf 'unexpected\n' > protected.txt) 2>/dev/null; then fixture_error "Tools-only checkout write succeeded"; fi
             case "$frame" in
                 *'"text":"tools-only"'*)
-                    reply=$(mcp_call '{"name":"lookup","arguments":{"key":"alpha"}}')
-                    case "$reply" in *'"text":"looked up alpha"'*) ;; *) fixture_error "Host tool failed" ;; esac
-                    command_tool '["/usr/bin/true"]' 'Unknown tool' ;;
+                    check_lookup_tool
+                    expect_command_result '["/usr/bin/true"]' 'Unknown tool' ;;
                 *) [ -z "$endpoint" ] || fixture_error "Unexpected MCP endpoint" ;;
             esac
-            text_update "Tools-only check complete"
-            result='{"stopReason":"end_turn"}' ;;
+            finish_turn "Tools-only check complete" ;;
         *'"method":"session/prompt"'*'"text":"hold-approval"'*)
             permission pending.txt deny
             continue ;;

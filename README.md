@@ -407,19 +407,18 @@ when prompted. Each authentication mode has its own directory under the agent's 
 `status()` checks the executable, model catalog, and SDK-managed read-only agent.
 Google validates the API key on inference.
 
-On macOS, read-only sessions can inspect checkout files and call registered host tools.
-`denyRead(path)` also applies to workspace-write sessions and their sandboxed commands.
-Both access modes support managed instructions and a question handler through `SessionOptions`.
-`Access.TOOLS_ONLY` supports registered host tools and text-only conversations. It disables
-native file and shell tools.
+On macOS, read-only and workspace-write sessions can inspect checkout files, call registered
+host tools, and use managed instructions and question handlers. `denyRead(path)` applies to both
+modes and to workspace commands. `Access.TOOLS_ONLY` exposes only the registered host tools.
+With an empty tool list, the session is text-only.
 
-`Access.WORKSPACE_WRITE` adds checkout edits and the `codej_run_command` tool. Commands receive
-an executable and arguments and run from the checkout, with writes confined to the checkout,
-private scratch space, and directories granted by `writableRoot(path)`. For an external build
-cache, grant its directory and point the build at that path. `allowNetwork()` enables
-command networking. `denyCommand(prefix)` checks the submitted command before approval.
-Use `approveEveryCommand()` or `approveEveryEdit()` with `approvals(handler)` to review
-individual actions. Approval leaves the sandbox in effect.
+`Access.WORKSPACE_WRITE` adds checkout edits and the `codej_run_command` tool. Pass the executable
+and its arguments separately. Commands run from the checkout and can write there, in private
+scratch space, and in any directory granted by `writableRoot(path)`. To use an external build
+cache, grant its directory and configure the build to use it. `allowNetwork()` enables network
+access for commands. `denyCommand(prefix)` rejects matching commands before approval.
+Use `approveEveryCommand()` or `approveEveryEdit()` with `approvals(handler)` to review each
+action. Approved actions still run in the sandbox.
 
 `allowCommits()` requires a linked worktree on a named local branch. It grants direct
 `git add` and `git commit` access to that worktree's metadata, shared objects, and its branch

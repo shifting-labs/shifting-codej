@@ -37,6 +37,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class TestAntigravityPolicy
 {
+    private static final AgentPermissionScope READ_ONLY = new AgentPermissionScope(AgentPermissionPolicy.AUTO, SessionAccess.READ_ONLY, false);
+
     @TempDir
     private Path directory;
 
@@ -60,7 +62,7 @@ class TestAntigravityPolicy
         assertThat(json.toString()).doesNotContain("example-key", "other-secret");
         assertThat(Files.readString(home.resolve(".gemini/config/agents/codej-reader/agent.md")))
                 .contains("inheritCustomizations: false", "inheritMcp: false", "tools:\n  - read_file\n---");
-        assertThat(AntigravityPolicy.acpCommand("/bin/agy", context(new AgentPermissionScope(AgentPermissionPolicy.AUTO, SessionAccess.READ_ONLY, false))))
+        assertThat(AntigravityPolicy.acpCommand("/bin/agy", context(READ_ONLY)))
                 .containsSubsequence("--agent", "codej-reader").contains("--include-default-customizations=false");
         AntigravityPolicy.environment(home, Map.of("GEMINI_API_KEY", "rotated"));
         assertThat(history).hasContent("keep");
@@ -76,12 +78,12 @@ class TestAntigravityPolicy
         Path work = Files.createDirectory(directory.resolve("checkout"));
         Path alias = Files.createSymbolicLink(directory.resolve("alias"), work);
         Path privateRoot = directory.resolve("profile");
-        AntigravityPolicy.checkDirectories(privateRoot.resolve("login"), work);
+        AntigravitySandbox.checkDirectories(privateRoot.resolve("login"), work);
         assertThat(privateRoot).doesNotExist();
-        assertThatThrownBy(() -> AntigravityPolicy.checkDirectories(alias.resolve("missing/profile/login"), work))
+        assertThatThrownBy(() -> AntigravitySandbox.checkDirectories(alias.resolve("missing/profile/login"), work))
                 .isInstanceOf(AgentUnavailableException.class);
         assertThat(work.resolve("missing")).doesNotExist();
-        assertThatThrownBy(() -> AntigravityPolicy.checkDirectories(directory, work)).isInstanceOf(AgentUnavailableException.class);
+        assertThatThrownBy(() -> AntigravitySandbox.checkDirectories(directory, work)).isInstanceOf(AgentUnavailableException.class);
         Files.createDirectory(privateRoot);
         Files.createSymbolicLink(privateRoot.resolve(".gemini"), work);
         assertThatThrownBy(() -> AntigravityPolicy.environment(privateRoot, Map.of())).isInstanceOf(IOException.class);
@@ -91,14 +93,13 @@ class TestAntigravityPolicy
     @Test
     void rejectsUnsupportedOptionsWithoutStartingOrConfiguringTheCli()
     {
-        var baseline = new AgentPermissionScope(AgentPermissionPolicy.AUTO, SessionAccess.READ_ONLY, false);
-        AntigravityPolicy.validate(context(baseline));
-        AntigravityPolicy.validate(context(baseline.withNoSubagents(true)));
-        AntigravityPolicy.validate(context(baseline.withSessionDenials(List.of("git push"), List.of("/private/location"))));
+        AntigravityPolicy.validate(context(READ_ONLY));
+        AntigravityPolicy.validate(context(READ_ONLY.withNoSubagents(true)));
+        AntigravityPolicy.validate(context(READ_ONLY.withSessionDenials(List.of("git push"), List.of("/private/location"))));
         AntigravityPolicy.validate(context(new AgentPermissionScope(AgentPermissionPolicy.AUTO, SessionAccess.TEXT_ONLY, false)));
         AntigravityPolicy.validate(context(new AgentPermissionScope(AgentPermissionPolicy.AUTO, SessionAccess.FULL, false)));
         for (var scope : List.of(new AgentPermissionScope(AgentPermissionPolicy.CI_AUTOFIX, SessionAccess.FULL, false),
-                baseline.withWebSearch(true), baseline.withNetwork(true), baseline.withWritableRoots(List.of(directory)))) {
+                READ_ONLY.withWebSearch(true), READ_ONLY.withNetwork(true), READ_ONLY.withWritableRoots(List.of(directory)))) {
             assertThatThrownBy(() -> AntigravityPolicy.validate(context(scope))).isInstanceOf(AgentUnavailableException.class);
         }
         assertThat(directory.resolve("runtime")).doesNotExist();
@@ -129,7 +130,7 @@ class TestAntigravityPolicy
     private int run(Path work, Path home, Map<String, String> env, List<String> command)
             throws Exception
     {
-        ProcessBuilder builder = new ProcessBuilder(AntigravityPolicy.command(command, home, work, SessionAccess.READ_ONLY, List.of())).directory(work.toFile());
+        ProcessBuilder builder = new ProcessBuilder(AntigravitySandbox.sessionCommand(command, home, work, READ_ONLY)).directory(work.toFile());
         builder.environment().clear();
         builder.environment().putAll(env);
         return builder.redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start().waitFor();

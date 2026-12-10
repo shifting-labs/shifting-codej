@@ -148,7 +148,7 @@ class TestAntigravity
             throws IOException, InterruptedException
     {
         Path checkout = Files.createDirectory(folder.resolve("checkout"));
-        try (Agent agent = Antigravity.builder().executable(fakeCli()).stateDirectory(folder.resolve("state")).apiKey(() -> "fixture-key-first").build();
+        try (Agent agent = fixtureAgentBuilder().build();
                 Session session = agent.startSession(SessionOptions.in(checkout).build())) {
             assertThat(session.run(Input.text("invalid-usage"))).isInstanceOfSatisfying(TurnResult.Completed.class, completed -> {
                 assertThat(completed.finalText()).isEqualTo("Completed with invalid usage");
@@ -163,8 +163,7 @@ class TestAntigravity
             throws IOException
     {
         Path checkout = Files.createDirectory(folder.resolve("checkout"));
-        try (Agent agent = Antigravity.builder().executable(fakeCli()).stateDirectory(folder.resolve("state"))
-                .apiKey(() -> "fixture-key-first").build()) {
+        try (Agent agent = fixtureAgentBuilder().build()) {
             assertThatThrownBy(() -> agent.startSession(SessionOptions.in(checkout).allowNetwork().build()))
                     .isInstanceOf(AgentException.class).hasMessageContaining("does not support the requested permission scope");
             assertThat(agent.unconfirmedDirectories()).isEmpty();
@@ -189,8 +188,7 @@ class TestAntigravity
                     boolean allow = approval instanceof Approval.FileChange change && change.paths().equals(List.of(checkout.resolve("allowed.txt")));
                     return CompletableFuture.completedStage(allow ? Decision.ALLOW_ONCE : Decision.DENY);
                 }).build();
-        try (Agent agent = Antigravity.builder().executable(fakeCli()).stateDirectory(folder.resolve("state"))
-                .apiKey(() -> "fixture-key-first").build()) {
+        try (Agent agent = fixtureAgentBuilder().build()) {
             try (Session session = agent.startSession(automatic)) {
                 assertThat(session.run(Input.text("write-auto"))).isInstanceOf(TurnResult.Completed.class);
                 SessionRef reference = session.ref().orElseThrow();
@@ -235,8 +233,7 @@ class TestAntigravity
                 .approvals(_ -> { throw new AssertionError("Read-only edits must not reach the approval handler"); })
                 .build();
         try (ExecutorService callbacks = Executors.newSingleThreadExecutor(Thread.ofPlatform().name("agy-host-callback").factory());
-                Agent agent = Antigravity.builder().executable(fakeCli()).stateDirectory(folder.resolve("state"))
-                        .apiKey(() -> "fixture-key-first").callbackExecutor(callbacks).build()) {
+                Agent agent = fixtureAgentBuilder().callbackExecutor(callbacks).build()) {
             SessionRef reference;
             try (Session session = agent.startSession(options)) {
                 assertThat(session.run(Input.text("use-host-tool"))).isInstanceOf(TurnResult.Completed.class);
@@ -272,8 +269,7 @@ class TestAntigravity
                     return CompletableFuture.completedStage(command.command().endsWith("unapproved.txt") ? Decision.DENY : Decision.ALLOW_ONCE);
                 }).build();
         try (ExecutorService callbacks = Executors.newSingleThreadExecutor();
-                Agent agent = Antigravity.builder().executable(fakeCli()).stateDirectory(folder.resolve("state"))
-                        .apiKey(() -> "fixture-key-first").callbackExecutor(callbacks).build();
+                Agent agent = fixtureAgentBuilder().callbackExecutor(callbacks).build();
                 Session session = agent.startSession(options)) {
             assertThat(session.run(Input.text("run-commands"))).isInstanceOf(TurnResult.Completed.class);
         }
@@ -290,8 +286,7 @@ class TestAntigravity
             throws Exception
     {
         Path checkout = Files.createDirectory(folder.resolve("checkout"));
-        try (Agent agent = Antigravity.builder().executable(fakeCli()).stateDirectory(folder.resolve("state"))
-                .apiKey(() -> "fixture-key-first").build()) {
+        try (Agent agent = fixtureAgentBuilder().build()) {
             try (Session session = agent.startSession(SessionOptions.in(checkout).access(Access.WORKSPACE_WRITE).build())) {
                 assertThat(session.run(Input.text("command-network-off"))).isInstanceOf(TurnResult.Completed.class);
             }
@@ -307,8 +302,7 @@ class TestAntigravity
     {
         Path checkout = Files.createDirectory(folder.resolve("checkout"));
         Path marker = checkout.resolve("command.pid");
-        try (Agent agent = Antigravity.builder().executable(fakeCli()).stateDirectory(folder.resolve("state"))
-                .apiKey(() -> "fixture-key-first").build();
+        try (Agent agent = fixtureAgentBuilder().build();
                 Session session = agent.startSession(SessionOptions.in(checkout).access(Access.WORKSPACE_WRITE).build())) {
             Turn turn = session.start(Input.text("hold-command"), _ -> {});
             long deadline = System.nanoTime() + SECONDS.toNanos(10);
@@ -336,8 +330,7 @@ class TestAntigravity
         String original = git(main, "rev-parse", "HEAD");
         git(main, "worktree", "add", "-b", "task", checkout.toString());
         Files.writeString(checkout.resolve("change.txt"), "committed");
-        try (Agent agent = Antigravity.builder().executable(fakeCli()).stateDirectory(folder.resolve("state"))
-                .apiKey(() -> "fixture-key-first").build()) {
+        try (Agent agent = fixtureAgentBuilder().build()) {
             assertThatThrownBy(() -> agent.startSession(SessionOptions.in(main).access(Access.WORKSPACE_WRITE).allowCommits().build()))
                     .isInstanceOf(AgentException.class).hasMessageContaining("linked worktree");
             try (Session session = agent.startSession(SessionOptions.in(checkout).access(Access.WORKSPACE_WRITE).allowCommits().build())) {
@@ -358,8 +351,7 @@ class TestAntigravity
         Path checkout = Files.createDirectory(folder.resolve("checkout"));
         Files.writeString(checkout.resolve("protected.txt"), "checkout");
         Tool lookup = Tool.of("lookup", "Look up a key", Lookup.class, input -> "looked up " + input.key());
-        try (Agent agent = Antigravity.builder().executable(fakeCli()).stateDirectory(folder.resolve("state"))
-                .apiKey(() -> "fixture-key-first").build()) {
+        try (Agent agent = fixtureAgentBuilder().build()) {
             try (Session session = agent.startSession(SessionOptions.in(checkout).access(Access.TOOLS_ONLY).tool(lookup).build())) {
                 assertThat(session.run(Input.text("tools-only"))).isInstanceOf(TurnResult.Completed.class);
             }
@@ -379,7 +371,7 @@ class TestAntigravity
                 .mcpServer(new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp"), Map.of("X-Api-Key", "header-secret"), Optional.empty(), Optional.empty()))
                 .mcpServer(new McpServer.Local("catalog", "/usr/local/bin/catalog", List.of("--stdio"), Map.of("CATALOG_TOKEN", "env-secret")))
                 .build();
-        try (Agent agent = Antigravity.builder().executable(fakeCli()).stateDirectory(folder.resolve("state")).apiKey(() -> "fixture-key-first").build();
+        try (Agent agent = fixtureAgentBuilder().build();
                 Session session = agent.startSession(options)) {
             assertThat(session.run(Input.text("mcp-servers"))).isInstanceOf(TurnResult.Completed.class);
             // Antigravity reports a server's state only inside a session, and has no sign-in of its own to start.
@@ -402,7 +394,7 @@ class TestAntigravity
                     asked.complete(approval);
                     return pending;
                 }).build();
-        try (Agent agent = Antigravity.builder().executable(fakeCli()).stateDirectory(folder.resolve("state")).apiKey(() -> "fixture-key-first").build();
+        try (Agent agent = fixtureAgentBuilder().build();
                 Session session = agent.startSession(options)) {
             Turn turn = session.start(Input.text("hold-approval"), _ -> {});
             assertThat(asked.get(20, SECONDS)).isInstanceOf(Approval.FileChange.class);
@@ -425,6 +417,12 @@ class TestAntigravity
         String output = new String(process.getInputStream().readAllBytes(), UTF_8).strip();
         assertThat(process.exitValue()).as("%s: %s", arguments, output).isZero();
         return output;
+    }
+
+    private Antigravity.Builder fixtureAgentBuilder()
+            throws IOException
+    {
+        return Antigravity.builder().executable(fakeCli()).stateDirectory(folder.resolve("state")).apiKey(() -> "fixture-key-first");
     }
 
     private Path fakeCli()

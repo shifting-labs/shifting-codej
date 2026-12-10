@@ -147,7 +147,7 @@ final class ApiEngine
         var scope = context.scope();
         boolean coding = coding(context);
         boolean workspace = coding || (!config.toolProviders.isEmpty() && (context.access() == SessionAccess.FULL || context.access() == SessionAccess.READ_ONLY));
-        if ((!workspace && context.access() != SessionAccess.TEXT_ONLY && context.access() != SessionAccess.TOOLS_ONLY) || scope.policy() != AgentPermissionPolicy.AUTO
+        if ((!workspace && context.access().hasCheckoutAccess()) || scope.policy() != AgentPermissionPolicy.AUTO
                 || context.review() || context.publicationProtected() || context.asksUser() || scope.readOnlySubagents() || (!workspace && scope.fixedSandbox())
                 || (workspace && scope.network()) || scope.webSearch() || scope.commits() || (!workspace && (scope.approveEveryCommand() || scope.approveEveryEdit()))
                 || !scope.writableRoots().isEmpty()
