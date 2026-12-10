@@ -565,6 +565,16 @@ class TestCodexEventMapper
                 "threadId":"thread-1","turnId":"turn-1"}}
                 """, ProviderAgentEvent.Tool.class);
         assertThat(mcp.duration()).contains(Duration.ofMillis(20));
+
+        ProviderAgentEvent.Tool app = only("""
+                {"method":"item/completed","params":{"item":{"type":"mcpToolCall","id":"mcp-2",
+                "server":"codex_apps","tool":"slack.slack_read_user_profile","arguments":{},"status":"completed",
+                "result":{"content":[{"type":"text","text":"{\\"result\\":\\"User ID: U0SAM\\"}"}]}},
+                "threadId":"thread-1","turnId":"turn-1"}}
+                """, ProviderAgentEvent.Tool.class);
+        assertThat(app.name()).isEqualTo("codex_apps/slack.slack_read_user_profile");
+        assertThat(app.summary()).isEqualTo("{\"result\":\"User ID: U0SAM\"}");
+        assertThat(app.output()).isEmpty();
     }
 
     @Test

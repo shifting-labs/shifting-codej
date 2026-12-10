@@ -280,7 +280,10 @@ final class CodexEventMapper
             case CodexProtocol.CommandExecutionItem command -> ImmutableList.of(command(command, eventId, started, source));
             case CodexProtocol.FileChangeItem fileChange -> mapFileChanges(fileChange, started, source);
             case CodexProtocol.McpToolCallItem tool -> {
-                boolean answered = !started && tool.server().equals(server.name()) && tool.status() == CodexProtocol.ActivityStatus.COMPLETED && tool.error().isEmpty();
+                boolean done = !started && tool.status() == CodexProtocol.ActivityStatus.COMPLETED && tool.error().isEmpty();
+                boolean answered = done && tool.server().equals(server.name());
+                // Another server's result is its text, as Claude CLI reports it, so the host can read what the call gave back.
+                Optional<String> summary = done && !answered ? tool.result().flatMap(CodexEventMapper::resultText).map(CodexEventMapper::bounded) : Optional.empty();
                 yield ImmutableList.of(tool(
                         tool.server() + "/" + (tool.server().equals(server.name()) ? taskToolName(tool.tool(), tool.arguments()) : tool.tool()),
                         tool.status(),
@@ -288,7 +291,7 @@ final class CodexEventMapper
                         started,
                         source,
                         tool.durationMs(),
-                        Optional.empty(),
+                        summary,
                         answered ? tool.result().flatMap(ToolActivityLine::fromResult) : Optional.empty(),
                         answered ? tool.result().flatMap(CodexEventMapper::resultText).map(text -> output(taskToolName(tool.tool(), tool.arguments()), text))
                                 : Optional.empty()));
