@@ -2173,6 +2173,21 @@ class TestCodexCliDriver
         assertThatThrownBy(() -> driver(ambientBesideDeclared).open(declaring, event -> {}))
                 .isInstanceOf(AgentUnavailableException.class)
                 .hasMessageContaining("did not declare");
+
+        // Codex's own apps server passes only for a session that named app tools.
+        String appsStatus = "{\"data\":[{\"name\":\"codex_apps\",\"pluginId\":null}],\"nextCursor\":null}";
+        ScriptedProcessSupervisor appsUnnamed = new ScriptedProcessSupervisor(objectMapper);
+        appsUnnamed.mcpStatuses = appsStatus;
+        assertThatThrownBy(() -> driver(appsUnnamed).open(context(Optional.empty(), new AtomicReference<>()), event -> {}))
+                .isInstanceOf(AgentUnavailableException.class)
+                .hasMessageContaining("thread inherited an MCP server");
+        AgentSessionContext naming = new AgentSessionContext(base.taskId(), base.worktree(), base.runtimeDirectory(), base.providerDirectory(), base.scope(),
+                base.sessionReference(), base.approvals(), base.model(), base.effort(), base.managedInstructions(), base.sessionTools(), base.asksUser(),
+                ImmutableList.of(), ImmutableMap.of("asdk_app_slack", ImmutableList.of("slack.slack_read_channel")));
+        ScriptedProcessSupervisor appsNamed = new ScriptedProcessSupervisor(objectMapper);
+        appsNamed.mcpStatuses = appsStatus;
+        driver(appsNamed).open(naming, event -> {}).close();
+        assertThat(appsNamed.server().threadRequests).hasSize(1);
     }
 
     @Test
@@ -5239,6 +5254,9 @@ class TestCodexCliDriver
                             new CodexLaunchProfile.Options(childProfile(), textOnlyProfile(), fixedWritableRoots(), networkProfile(), webSearchProfile(), review,
                                     hasArguments("--enable", CodexLaunchProfile.ASK_USER_FEATURE), deepSeekProfile(), gatewayUrl()),
                             false));
+            if (hasArguments("--enable", "apps")) {
+                ((ObjectNode) config.path("features")).put("apps", true);
+            }
             for (String argument : argv) {
                 for (String key : ImmutableList.of("approval_policy", "approvals_reviewer", "cli_auth_credentials_store")) {
                     String prefix = key + "=";

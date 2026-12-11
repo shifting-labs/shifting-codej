@@ -71,6 +71,8 @@ final class CodexLaunchProfile
     private static final List<String> SHELL_ENVIRONMENT_INCLUDE_ONLY = ImmutableList.of("HOME", "LANG", "LC_ALL", "LOGNAME", "PATH", "SHELL", "TERM", "TMPDIR", "USER");
     /** Root, child, and grandchild: the bounded recursive tree proven by the compatibility gate. */
     private static final int MULTI_AGENT_MAX_DEPTH = 2;
+    /** The server Codex reaches the account's connected apps through. */
+    static final String APPS_SERVER = "codex_apps";
     /** Codex's experimental switch for its question tool outside plan mode. */
     static final String ASK_USER_FEATURE = "default_mode_request_user_input";
 

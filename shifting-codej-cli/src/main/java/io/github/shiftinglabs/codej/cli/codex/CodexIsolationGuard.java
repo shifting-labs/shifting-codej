@@ -401,7 +401,8 @@ final class CodexIsolationGuard
             }
             for (JsonNode status : data) {
                 String name = status.path("name").asText("");
-                if (mcpServers.stream().anyMatch(server -> server.name().equals(name))) {
+                // A session that names app tools reaches them through Codex's own apps server; the launch keeps every other app off.
+                if (mcpServers.stream().anyMatch(server -> server.name().equals(name)) || (apps && name.equals(CodexLaunchProfile.APPS_SERVER))) {
                     continue;
                 }
                 if (codeQueriesEndpoint.isEmpty()) {
