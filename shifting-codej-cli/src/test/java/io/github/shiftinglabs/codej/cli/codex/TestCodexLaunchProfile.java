@@ -199,7 +199,8 @@ class TestCodexLaunchProfile
     @Test
     void turnsOnOnlyTheNamedToolsOfTheNamedApps()
     {
-        CodexLaunchProfile.Options options = new CodexLaunchProfile.Options(CodexLaunchProfile.ChildProfile.NONE, false, ImmutableList.of(), false, true, false, false,
+        // A tools-only session runs Codex's text-only profile, with no shell: the app's tools are all it has.
+        CodexLaunchProfile.Options options = new CodexLaunchProfile.Options(CodexLaunchProfile.ChildProfile.NONE, true, ImmutableList.of(), false, false, false, false,
                 Optional.empty(), Optional.empty(), ToolServer.DEFAULT, false, ImmutableList.of(),
                 ImmutableMap.of("asdk_app_slack", ImmutableList.of("slack.slack_read_channel", "slack.slack_search_users")));
 
@@ -210,7 +211,7 @@ class TestCodexLaunchProfile
                 .containsSequence("-c", "apps.asdk_app_slack={enabled=true,default_tools_enabled=false,tools={"
                         + "\"slack.slack_read_channel\"={enabled=true,approval_mode=\"approve\"},\"slack.slack_search_users\"={enabled=true,approval_mode=\"approve\"}}}");
         Map<String, Object> thread = CodexLaunchProfile.threadConfig(options, false);
-        assertThat(thread.get("features")).isEqualTo(CodexLaunchProfile.expectedFeatures(CodexLaunchProfile.ChildProfile.NONE, false, false, false, true));
+        assertThat(thread.get("features")).isEqualTo(CodexLaunchProfile.expectedFeatures(CodexLaunchProfile.ChildProfile.NONE, true, false, false, true));
         assertThat(CodexLaunchProfile.expectedFeatures(CodexLaunchProfile.ChildProfile.NONE, false, false, false, true)).containsEntry("apps", true);
         assertThat(thread).containsEntry("apps", ImmutableMap.of(
                 "_default", ImmutableMap.of("enabled", false),

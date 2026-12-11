@@ -420,7 +420,6 @@ final class CodexLaunchProfile
             checkArgument(mcpServers.isEmpty() || !textOnly, "A text-only Codex profile has no MCP servers");
             checkArgument(mcpServers.stream().noneMatch(server -> server.name().equals(toolServer.name())), "An MCP server is named like the tool server: %s", toolServer.name());
             appTools = ImmutableMap.copyOf(appTools);
-            checkArgument(appTools.isEmpty() || !textOnly, "A text-only Codex profile has no app tools");
             checkArgument(appTools.isEmpty() || (deepSeek.isEmpty() && gatewayUrl.isEmpty() && !apiKeyLogin), "Only a ChatGPT sign-in reaches apps");
             // An app ID is a bare TOML key in the launch flags.
             checkArgument(appTools.keySet().stream().allMatch(app -> app.matches("[A-Za-z0-9_-]+")), "An app ID is not a bare key: %s", appTools.keySet());
