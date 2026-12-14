@@ -39,6 +39,9 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -75,7 +78,9 @@ public class TestClaudeMcpControl
                 "catalog":{"type":"stdio","command":"/usr/local/bin/catalog","args":["--stdio"],"env":{"TOKEN":"secret"}}}"""));
         assertThat(claude.configFiles.getFirst()).doesNotExist();
 
-        try (McpSignIn signIn = control.signIn(DOCS)) {
+        try (McpSignIn signIn = control.signIn(DOCS, true)) {
+            assertThat(claude.specs.getFirst().argv()).doesNotContain("--debug-file");
+            assertThat(claude.specs.getLast().argv()).contains("--debug-file");
             assertThat(signIn.url()).isEqualTo(URI.create("https://mcp.example.com/authorize?state=1"));
             claude.signedIn.set(true);
             assertThat(signIn.result().toCompletableFuture().get(10, TimeUnit.SECONDS))
@@ -86,7 +91,7 @@ public class TestClaudeMcpControl
         control.signOut(DOCS);
         assertThat(claude.signedIn.get()).isFalse();
         assertThat(claude.requests).contains("mcp_authenticate:docs", "mcp_clear_auth:docs");
-        assertThatThrownBy(() -> control.signIn(CATALOG)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> control.signIn(CATALOG, true)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
@@ -95,11 +100,48 @@ public class TestClaudeMcpControl
         FakeClaude claude = new FakeClaude();
         ClaudeMcpControl control = new ClaudeMcpControl(claude, "/fake/claude", ImmutableMap.of(), JSON);
 
-        McpSignIn signIn = control.signIn(DOCS);
+        McpSignIn signIn = control.signIn(DOCS, true);
         signIn.cancel();
 
         assertThat(signIn.result().toCompletableFuture()).failsWithin(10, TimeUnit.SECONDS).withThrowableThat().havingCause().isInstanceOf(AgentUnavailableException.class);
         assertThat(claude.closed).isNotEmpty().allMatch(AtomicBoolean::get);
+    }
+
+    @Test
+    void aTokenExchangeTheServerRefusedEndsTheSignInWithClaudesReason()
+            throws IOException, InterruptedException
+    {
+        FakeClaude claude = new FakeClaude();
+        ClaudeMcpControl control = new ClaudeMcpControl(claude, "/fake/claude", ImmutableMap.of(), JSON);
+
+        McpSignIn signIn = control.signIn(DOCS, true);
+        Path folder = claude.debugLogPath().getParent();
+        // Claude's browser page already said the sign-in succeeded; only its debug log tells that the exchange failed.
+        claude.debugLog("2026-12-14T13:52:13.766Z [ERROR] MCP OAuth failed for docs: client authentication failed");
+
+        assertThat(signIn.result().toCompletableFuture()).failsWithin(10, TimeUnit.SECONDS).withThrowableThat().havingCause()
+                .isInstanceOf(AgentUnavailableException.class).withMessage("Claude could not sign in to docs: client authentication failed");
+        // The sign-in stops Claude and removes the folder on its own thread; a line Claude writes as it exits must not bring it back.
+        for (Instant deadline = Instant.now().plusSeconds(10); Files.exists(folder) && Instant.now().isBefore(deadline); ) {
+            Thread.sleep(10);
+        }
+        assertThat(CompletableFuture.allOf(claude.exits.toArray(CompletableFuture[]::new))).succeedsWithin(10, TimeUnit.SECONDS);
+        assertThat(folder).doesNotExist();
+        assertThat(claude.closed).isNotEmpty().allMatch(AtomicBoolean::get);
+    }
+
+    @Test
+    void aServerThatStillAsksForASignInAfterTheBrowserReturnedEndsTheSignIn()
+            throws IOException
+    {
+        FakeClaude claude = new FakeClaude();
+        ClaudeMcpControl control = new ClaudeMcpControl(claude, "/fake/claude", ImmutableMap.of(), JSON, Duration.ZERO);
+
+        McpSignIn signIn = control.signIn(DOCS, true);
+        claude.debugLog("2026-12-14T13:52:13.734Z [DEBUG] MCP server \"docs\": Completing auth flow with authorization code");
+
+        assertThat(signIn.result().toCompletableFuture()).failsWithin(10, TimeUnit.SECONDS).withThrowableThat().havingCause()
+                .isInstanceOf(AgentUnavailableException.class).withMessage("Claude finished the browser sign-in, but docs still asks for a sign-in");
     }
 
     /** Answers Claude's control requests the way Claude 2.1.336 does, sharing one profile across its processes. */
@@ -111,7 +153,26 @@ public class TestClaudeMcpControl
         private final List<Path> configFiles = new CopyOnWriteArrayList<>();
         private final List<String> requests = new CopyOnWriteArrayList<>();
         private final List<AtomicBoolean> closed = new CopyOnWriteArrayList<>();
+        private final List<CompletableFuture<ProcessExit>> exits = new CopyOnWriteArrayList<>();
         private final AtomicBoolean signedIn = new AtomicBoolean();
+
+        /** Writes what Claude would to the debug log the last session was told to keep. */
+        private void debugLog(String line)
+                throws IOException
+        {
+            Files.writeString(debugLogPath(), line + "\n", StandardCharsets.UTF_8);
+        }
+
+        private Path debugLogPath()
+        {
+            return debugLogOf(specs.getLast()).orElseThrow();
+        }
+
+        private static Optional<Path> debugLogOf(ProcessSpec spec)
+        {
+            int flag = spec.argv().indexOf("--debug-file");
+            return flag < 0 ? Optional.empty() : Optional.of(Path.of(spec.argv().get(flag + 1)));
+        }
 
         @Override
         public PreparedProcess prepare(ProcessSpec spec)
@@ -136,7 +197,7 @@ public class TestClaudeMcpControl
                 @Override
                 public ManagedProcess start(ProcessOutputSink output)
                 {
-                    return new Process(output);
+                    return new Process(output, debugLogOf(spec));
                 }
             };
         }
@@ -166,13 +227,16 @@ public class TestClaudeMcpControl
                 implements ManagedProcess
         {
             private final ProcessOutputSink output;
+            private final Optional<Path> debugLog;
             private final AtomicBoolean stopped = new AtomicBoolean();
             private final CompletableFuture<ProcessExit> exit = new CompletableFuture<>();
 
-            private Process(ProcessOutputSink output)
+            private Process(ProcessOutputSink output, Optional<Path> debugLog)
             {
                 this.output = output;
+                this.debugLog = debugLog;
                 closed.add(stopped);
+                exits.add(exit);
             }
 
             @Override
@@ -257,6 +321,20 @@ public class TestClaudeMcpControl
             public void close()
             {
                 stopped.set(true);
+                // Like Claude, writes its last debug lines while it exits, making the folder again when it is gone.
+                CompletableFuture.runAsync(() -> {
+                    debugLog.ifPresent(path -> {
+                        try {
+                            Thread.sleep(50);
+                            Files.createDirectories(path.getParent());
+                            Files.writeString(path, "exiting\n", StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                        }
+                        catch (IOException | InterruptedException failure) {
+                            throw new IllegalStateException(failure);
+                        }
+                    });
+                    exit.complete(new ProcessExit(0, ProcessExit.Reason.EXITED, ProcessExit.TreeTermination.VERIFIED_STOPPED, Duration.ZERO, false, false));
+                });
             }
         }
     }

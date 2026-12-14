@@ -275,7 +275,20 @@ public final class ClaudeCliDriver
     @Override
     public McpSignIn mcpSignIn(McpServer server)
     {
-        return mcpControl().signIn(server);
+        return mcpControl().signIn(server, takesDebugFile());
+    }
+
+    /** Whether this Claude takes {@code --debug-file}, the only place it tells how a sign-in ended; asked at each sign-in, a rare click. */
+    private boolean takesDebugFile()
+    {
+        try {
+            ProviderCli.Result help = run(executable, "--help");
+            return help.exitCode() == 0 && help.stdout().contains("--debug-file");
+        }
+        catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+            throw new AgentUnavailableException("Interrupted while Claude started the sign-in");
+        }
     }
 
     @Override
