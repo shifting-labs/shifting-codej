@@ -50,6 +50,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.collect.ImmutableList.toImmutableList;
@@ -65,20 +66,31 @@ final class ClaudeMcpControl
     private static final Duration REPLY_TIMEOUT = Duration.ofSeconds(30);
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(30);
     private static final Duration SIGN_IN_TIMEOUT = Duration.ofMinutes(10);
+    // The token exchange, then Claude's own reconnect, which gives up after its 30-second connect timeout.
+    private static final Duration SIGN_IN_SETTLE = CONNECT_TIMEOUT.multipliedBy(2);
     private static final Duration POLL = Duration.ofMillis(500);
+    // Longer than the three seconds a stopped Claude gets before it is killed.
+    private static final Duration EXIT_WAIT = Duration.ofSeconds(5);
     private static final int MAX_LINE_BYTES = 4 * 1024 * 1024;
 
     private final ProcessSupervisor supervisor;
     private final String executable;
     private final Map<String, String> environment;
     private final ObjectMapper mapper;
+    private final Duration signInSettle;
 
     ClaudeMcpControl(ProcessSupervisor supervisor, String executable, Map<String, String> environment, ObjectMapper mapper)
+    {
+        this(supervisor, executable, environment, mapper, SIGN_IN_SETTLE);
+    }
+
+    ClaudeMcpControl(ProcessSupervisor supervisor, String executable, Map<String, String> environment, ObjectMapper mapper, Duration signInSettle)
     {
         this.supervisor = requireNonNull(supervisor, "supervisor is null");
         this.executable = requireNonNull(executable, "executable is null");
         this.environment = ImmutableMap.copyOf(environment);
         this.mapper = requireNonNull(mapper, "mapper is null");
+        this.signInSettle = requireNonNull(signInSettle, "signInSettle is null");
     }
 
     List<McpServerStatus> status(List<McpServer> servers)
@@ -86,15 +98,16 @@ final class ClaudeMcpControl
         if (servers.isEmpty()) {
             return ImmutableList.of();
         }
-        try (ControlSession session = new ControlSession(servers, CONNECT_TIMEOUT.plus(REPLY_TIMEOUT))) {
+        try (ControlSession session = new ControlSession(servers, CONNECT_TIMEOUT.plus(REPLY_TIMEOUT), false)) {
             return session.settledStatus(servers, Instant.now().plus(CONNECT_TIMEOUT));
         }
     }
 
-    McpSignIn signIn(McpServer server)
+    /** With {@code debugLog}, the sign-in ends as soon as Claude's debug log shows it failed; without it, only at the timeout. */
+    McpSignIn signIn(McpServer server, boolean debugLog)
     {
         checkArgument(server instanceof McpServer.Remote, "A local command has no browser sign-in: %s", server.name());
-        ControlSession session = new ControlSession(ImmutableList.of(server), SIGN_IN_TIMEOUT.plus(REPLY_TIMEOUT));
+        ControlSession session = new ControlSession(ImmutableList.of(server), SIGN_IN_TIMEOUT.plus(REPLY_TIMEOUT), debugLog);
         try {
             JsonNode started = session.request(ImmutableMap.of("subtype", "mcp_authenticate", "serverName", server.name()));
             String url = started.path("authUrl").asText("");
@@ -103,7 +116,8 @@ final class ClaudeMcpControl
                 session.close();
                 throw new AgentUnavailableException("Claude has no browser sign-in to offer for " + server.name());
             }
-            return new PolledMcpSignIn(URI.create(url), server.name(), () -> session.status(ImmutableList.of(server)).getFirst(), SIGN_IN_TIMEOUT, session::close);
+            AtomicReference<Instant> settled = new AtomicReference<>(Instant.MAX);
+            return new PolledMcpSignIn(URI.create(url), server.name(), () -> signInStatus(session, server, settled), SIGN_IN_TIMEOUT, session::close);
         }
         catch (RuntimeException failure) {
             session.close();
@@ -111,9 +125,39 @@ final class ClaudeMcpControl
         }
     }
 
+    /**
+     * Claude shows the browser a success page as soon as the code arrives, and tells how the sign-in then ended only in its debug log:
+     * a token exchange the server refused as a line with the reason, and a server that turns the new token down not at all, so that
+     * sign-in fails once Claude had time to connect after the browser returned.
+     */
+    private McpServerStatus signInStatus(ControlSession session, McpServer server, AtomicReference<Instant> settled)
+    {
+        McpServerStatus status = session.status(ImmutableList.of(server)).getFirst();
+        if (status.state() == McpServerStatus.State.CONNECTED) {
+            return status;
+        }
+        List<String> log = session.debugLog();
+        Optional<String> refused = after(log, "MCP OAuth failed for " + server.name() + ": ");
+        if (refused.isPresent()) {
+            throw new AgentUnavailableException("Claude could not sign in to " + server.name() + ": " + refused.orElseThrow());
+        }
+        if (after(log, "MCP server \"" + server.name() + "\": Completing auth flow").isPresent()) {
+            settled.compareAndSet(Instant.MAX, Instant.now().plus(signInSettle));
+        }
+        if (Instant.now().isAfter(settled.get())) {
+            throw new AgentUnavailableException("Claude finished the browser sign-in, but " + server.name() + " still asks for a sign-in");
+        }
+        return status;
+    }
+
+    private static Optional<String> after(List<String> lines, String marker)
+    {
+        return lines.stream().filter(line -> line.contains(marker)).findFirst().map(line -> line.substring(line.indexOf(marker) + marker.length()).strip());
+    }
+
     void signOut(McpServer server)
     {
-        try (ControlSession session = new ControlSession(ImmutableList.of(server), REPLY_TIMEOUT.multipliedBy(2))) {
+        try (ControlSession session = new ControlSession(ImmutableList.of(server), REPLY_TIMEOUT.multipliedBy(2), false)) {
             session.request(ImmutableMap.of("subtype", "mcp_clear_auth", "serverName", server.name()));
         }
     }
@@ -123,13 +167,14 @@ final class ClaudeMcpControl
             implements AutoCloseable
     {
         private final Path directory;
+        private final Optional<Path> debugLog;
         private final ManagedProcess process;
         private final Map<String, CompletableFuture<JsonNode>> replies = new ConcurrentHashMap<>();
         private final AtomicLong ids = new AtomicLong();
         private final Utf8LineBuffer lines = new Utf8LineBuffer(MAX_LINE_BYTES, false, this::receive);
         private volatile boolean closed;
 
-        private ControlSession(List<McpServer> servers, Duration maximumRuntime)
+        private ControlSession(List<McpServer> servers, Duration maximumRuntime, boolean writesDebugLog)
         {
             try {
                 directory = Files.createTempDirectory("codej-claude-mcp", PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
@@ -137,9 +182,12 @@ final class ClaudeMcpControl
                 Map<String, Object> entries = servers.stream().collect(ImmutableMap.toImmutableMap(McpServer::name, ClaudeMcpEntries::entry));
                 Files.writeString(config, mapper.writeValueAsString(ImmutableMap.of("mcpServers", entries)), StandardCharsets.UTF_8);
                 Files.setPosixFilePermissions(config, PosixFilePermissions.fromString("rw-------"));
-                List<String> argv = ImmutableList.of(executable, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-                        "--strict-mcp-config", "--setting-sources=", "--no-session-persistence", "--mcp-config", config.toString());
-                ProcessSpec spec = new ProcessSpec(new ProcessOwner(ProcessOwner.Kind.CLI_PROBE, "claude-mcp"), argv, directory, environment,
+                // The log stays in this private folder and goes with it; Claude redacts codes and tokens in it.
+                debugLog = writesDebugLog ? Optional.of(directory.resolve("claude-debug.log")) : Optional.empty();
+                ImmutableList.Builder<String> argv = ImmutableList.<String>builder().add(executable, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+                        "--verbose", "--strict-mcp-config", "--setting-sources=", "--no-session-persistence", "--mcp-config", config.toString());
+                debugLog.ifPresent(path -> argv.add("--debug-file", path.toString()));
+                ProcessSpec spec = new ProcessSpec(new ProcessOwner(ProcessOwner.Kind.CLI_PROBE, "claude-mcp"), argv.build(), directory, environment,
                         OptionalInt.empty(), 64 * 1024, maximumRuntime, Duration.ofSeconds(3));
                 process = supervisor.prepare(spec).start(this::output);
             }
@@ -176,6 +224,21 @@ final class ClaudeMcpControl
         private List<McpServerStatus> status(List<McpServer> servers)
         {
             return map(servers, request(ImmutableMap.of("subtype", "mcp_status")).path("mcpServers"));
+        }
+
+        // ponytail: reads the whole log at each poll; a sign-in's session lives at most ten minutes and logs little while it waits.
+        private List<String> debugLog()
+        {
+            if (debugLog.isEmpty() || !Files.exists(debugLog.orElseThrow())) {
+                return ImmutableList.of();
+            }
+            try {
+                return new String(Files.readAllBytes(debugLog.orElseThrow()), StandardCharsets.UTF_8).lines().collect(toImmutableList());
+            }
+            catch (IOException _) {
+                // Read again at the next poll; the sign-in still ends at its timeout.
+                return ImmutableList.of();
+            }
         }
 
         private JsonNode request(Map<String, Object> request)
@@ -257,6 +320,16 @@ final class ClaudeMcpControl
             try {
                 process.closeInput();
                 process.close();
+                if (debugLog.isPresent()) {
+                    // Claude writes its last debug lines while it exits; deleting the folder before then lets it make the folder again.
+                    process.exit().toCompletableFuture().get(EXIT_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+                }
+            }
+            catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+            }
+            catch (ExecutionException | TimeoutException _) {
+                // Delete what is there; a line Claude writes later may leave the folder behind.
             }
             finally {
                 try (var files = Files.walk(directory)) {
