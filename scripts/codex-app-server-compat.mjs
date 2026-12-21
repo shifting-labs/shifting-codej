@@ -19,21 +19,21 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const contract = {
-  version: "0.174.0",
+  version: "0.179.0",
   schemaCommand:
     "codex app-server generate-json-schema --experimental --out <temporary-directory>",
   experimentalBundleSha256:
-    "8280dc2b906d1891a84f8b2f697a71562996e467f5147fed86ec7f810115a0ad",
+    "895d72fb172077ddbc34df6d64b662844b59ca22e1e7440978e83d53958cbf5b",
   experimentalV2BundleSha256:
-    "0f14c15d5839f7d65aae03bfc219302fc5ed29f67287ebf97271aaf9dc36e693",
+    "2773388af67c0cf1ef643ea789b4358e614e7b3ed51712c1561ad03d1022590f",
   stableBundleSha256:
-    "9a50f1440295bacab3456d16cf2e894ae9cf97fac92b428f96093cf1d4a67078",
+    "bf079d645b8caa20fcecc7ba21bb3699b7522e1c4d814016744014193728f46d",
   stableV2BundleSha256:
-    "d60a49a16685d533adca034f43a5782668c1fc67f752fd774482dd5b838adea6",
+    "9d6e129226b769314b881529e52056686d6072a0d2addd9be269912f09e3a67c",
 };
 
 const referenceBindingsPath = fileURLToPath(new URL(
-  "../shifting-codej-cli/src/test/resources/io/github/shiftinglabs/codej/cli/codex/app-server-v0.174.0-bindings.json",
+  "../shifting-codej-cli/src/test/resources/io/github/shiftinglabs/codej/cli/codex/app-server-v0.179.0-bindings.json",
   import.meta.url,
 ));
 
