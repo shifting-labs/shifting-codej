@@ -20,7 +20,7 @@ Both use the shared API engine and keep conversation replay locally.
   also needs `socat`), and `jq` at `/usr/bin/jq` for review sessions. In a container, run an init
   process (`docker run --init`) so the processes the SDK stops are reaped. Antigravity runs only on macOS.
 - Codex: nothing to install. The first time you build a Codex agent, the SDK downloads Codex
-  0.174.0, the release it's tested against, from OpenAI's npm package: about 150 MB, exactly as
+  0.179.0, the release it's tested against, from OpenAI's npm package: about 150 MB, exactly as
   OpenAI built and signed it. To run your own Codex instead, pass `Codex.builder().executable(path)`.
 - Internet access the first time, unless you pass `executable(path)`.
 - Claude Code 2.1.200 or newer, installed as `claude`.
@@ -34,7 +34,7 @@ Both use the shared API engine and keep conversation replay locally.
 <dependency>
     <groupId>io.github.shifting-labs</groupId>
     <artifactId>shifting-codej</artifactId>
-    <version>0.174.0-1</version>
+    <version>0.179.0-1</version>
 </dependency>
 ```
 
@@ -44,8 +44,8 @@ Both use the shared API engine and keep conversation replay locally.
   [Direct Claude API](#direct-claude-api). Nothing else loads it.
 - [Dependencies and lanes](docs/lanes.md) lists what each lane needs installed, how it signs in,
   and which Codex, Jackson and Anthropic SDK versions each release uses.
-- The SDK's version starts with the Codex release it runs: `0.174.0-1` runs Codex 0.174.0, and
-  `0.174.0-2` contains Codej fixes on the same Codex. `Codex.VERSION` names it.
+- The SDK's version starts with the Codex release it runs: `0.179.0-1` runs Codex 0.179.0, and
+  `0.179.0-2` contains Codej fixes on the same Codex. `Codex.VERSION` names it.
 - The first `Codex.builder().build()` downloads Codex into `~/Library/Caches/shifting-codej/codex/`
   and checks it against hashes recorded in the SDK; anything else is refused. Later builds reuse that
   copy without a network request. Versions no build has used for 30 days are deleted.
@@ -62,11 +62,11 @@ export CODEJ_CODEX_REGISTRY=https://artifactory.example.com/artifactory/api/npm/
 java -Dcodej.codex.registry=https://artifactory.example.com/artifactory/api/npm/npm-remote/ -jar my-app.jar
 ```
 
-The SDK then downloads `<mirror>/@openai/codex/-/codex-0.174.0-darwin-arm64.tgz` from the mirror only,
-with the same checks; on Linux, `codex-0.174.0-linux-arm64.tgz` or `codex-0.174.0-linux-x64.tgz`. To see whether your mirror has it:
+The SDK then downloads `<mirror>/@openai/codex/-/codex-0.179.0-darwin-arm64.tgz` from the mirror only,
+with the same checks; on Linux, `codex-0.179.0-linux-arm64.tgz` or `codex-0.179.0-linux-x64.tgz`. To see whether your mirror has it:
 
 ```bash
-curl -I https://artifactory.example.com/artifactory/api/npm/npm-remote/@openai/codex/-/codex-0.174.0-darwin-arm64.tgz
+curl -I https://artifactory.example.com/artifactory/api/npm/npm-remote/@openai/codex/-/codex-0.179.0-darwin-arm64.tgz
 ```
 
 A mirror that needs a login isn't supported; install Codex with your own tools and pass
