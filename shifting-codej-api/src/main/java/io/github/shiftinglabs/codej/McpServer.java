@@ -67,10 +67,12 @@ public sealed interface McpServer
      * @param url its {@code http} or {@code https} endpoint
      * @param headers sent with every request, such as an {@code Authorization} token
      * @param clientId the OAuth client the agent signs in as, for a server that accepts only clients registered with it
+     * @param clientSecret that client's secret, for a client registered with one; only Claude CLI signs in with it
      * @param callbackPort the loopback port the agent's sign-in listens on, for that client's registered redirect address
      * @param deniedTools tools of this server the agent may never call; see {@link McpServer#deniedTools()}
      */
-    record Remote(String name, URI url, Map<String, String> headers, Optional<String> clientId, Optional<Integer> callbackPort, List<String> deniedTools)
+    record Remote(String name, URI url, Map<String, String> headers, Optional<String> clientId, Optional<String> clientSecret, Optional<Integer> callbackPort,
+            List<String> deniedTools)
             implements McpServer
     {
         private static final Pattern HEADER_NAME = Pattern.compile("[!#$%&'*+.^_`|~0-9A-Za-z-]+");
@@ -79,8 +81,9 @@ public sealed interface McpServer
          * Creates a remote server; copies {@code headers} and {@code deniedTools}.
          *
          * @throws IllegalArgumentException when the name breaks {@link McpServer#name()}'s rule, the URL is not absolute
-         *         {@code http} or {@code https}, a header name is invalid or a value holds a line break, the client ID is blank,
-         *         the port is outside 1 to 65535, or a denied tool's name breaks {@link McpServer#withDeniedTools(List)}'s rule
+         *         {@code http} or {@code https}, a header name is invalid or a value holds a line break, the client ID or secret is blank,
+         *         a secret comes without a client ID, the port is outside 1 to 65535, or a denied tool's name breaks
+         *         {@link McpServer#withDeniedTools(List)}'s rule
          */
         public Remote
         {
@@ -94,8 +97,25 @@ public sealed interface McpServer
                 checkArgument(value.chars().noneMatch(c -> c == '\r' || c == '\n' || c == 0), "Header %s holds a line break", header);
             });
             requireNonNull(clientId, "clientId is null").ifPresent(value -> checkArgument(!value.isBlank(), "clientId is blank"));
+            requireNonNull(clientSecret, "clientSecret is null").ifPresent(value -> checkArgument(!value.isBlank() && value.indexOf(0) < 0, "clientSecret is blank"));
+            checkArgument(clientSecret.isEmpty() || clientId.isPresent(), "A client secret needs the client ID it belongs to");
             requireNonNull(callbackPort, "callbackPort is null").ifPresent(port -> checkArgument(port >= 1 && port <= 65535, "callbackPort is out of range: %s", port));
             deniedTools = checkTools(deniedTools);
+        }
+
+        /**
+         * Creates a remote server whose client has no secret; copies {@code headers} and {@code deniedTools}.
+         *
+         * @param name its name in the session
+         * @param url its {@code http} or {@code https} endpoint
+         * @param headers sent with every request, such as an {@code Authorization} token
+         * @param clientId the OAuth client the agent signs in as, for a server that accepts only clients registered with it
+         * @param callbackPort the loopback port the agent's sign-in listens on, for that client's registered redirect address
+         * @param deniedTools tools of this server the agent may never call; see {@link McpServer#deniedTools()}
+         */
+        public Remote(String name, URI url, Map<String, String> headers, Optional<String> clientId, Optional<Integer> callbackPort, List<String> deniedTools)
+        {
+            this(name, url, headers, clientId, Optional.empty(), callbackPort, deniedTools);
         }
 
         /**
@@ -109,7 +129,7 @@ public sealed interface McpServer
          */
         public Remote(String name, URI url, Map<String, String> headers, Optional<String> clientId, Optional<Integer> callbackPort)
         {
-            this(name, url, headers, clientId, callbackPort, ImmutableList.of());
+            this(name, url, headers, clientId, Optional.empty(), callbackPort, ImmutableList.of());
         }
 
         /**
@@ -120,13 +140,21 @@ public sealed interface McpServer
          */
         public Remote(String name, URI url)
         {
-            this(name, url, ImmutableMap.of(), Optional.empty(), Optional.empty(), ImmutableList.of());
+            this(name, url, ImmutableMap.of(), Optional.empty(), Optional.empty(), Optional.empty(), ImmutableList.of());
         }
 
         @Override
         public Remote withDeniedTools(List<String> tools)
         {
-            return new Remote(name, url, headers, clientId, callbackPort, tools);
+            return new Remote(name, url, headers, clientId, clientSecret, callbackPort, tools);
+        }
+
+        /** Names the headers and tells whether a secret is set, without their values. */
+        @Override
+        public String toString()
+        {
+            return "Remote[name=" + name + ", url=" + url + ", headers=" + headers.keySet() + ", clientId=" + clientId + ", clientSecret="
+                    + (clientSecret.isPresent() ? "set" : "none") + ", callbackPort=" + callbackPort + ", deniedTools=" + deniedTools + "]";
         }
     }
 

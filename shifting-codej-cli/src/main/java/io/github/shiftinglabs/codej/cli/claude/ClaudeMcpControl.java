@@ -28,6 +28,7 @@ import io.github.shiftinglabs.codej.cli.process.ProcessOwner;
 import io.github.shiftinglabs.codej.cli.process.ProcessSpec;
 import io.github.shiftinglabs.codej.cli.process.ProcessStream;
 import io.github.shiftinglabs.codej.cli.process.ProcessSupervisor;
+import io.github.shiftinglabs.codej.cli.process.ProviderCli;
 import io.github.shiftinglabs.codej.cli.process.Utf8LineBuffer;
 
 import java.io.IOException;
@@ -107,6 +108,8 @@ final class ClaudeMcpControl
     McpSignIn signIn(McpServer server, boolean debugLog)
     {
         checkArgument(server instanceof McpServer.Remote, "A local command has no browser sign-in: %s", server.name());
+        McpServer.Remote remote = (McpServer.Remote) server;
+        remote.clientSecret().ifPresent(secret -> saveClientSecret(remote, secret));
         ControlSession session = new ControlSession(ImmutableList.of(server), SIGN_IN_TIMEOUT.plus(REPLY_TIMEOUT), debugLog);
         try {
             JsonNode started = session.request(ImmutableMap.of("subtype", "mcp_authenticate", "serverName", server.name()));
@@ -159,6 +162,50 @@ final class ClaudeMcpControl
     {
         try (ControlSession session = new ControlSession(ImmutableList.of(server), REPLY_TIMEOUT.multipliedBy(2), false)) {
             session.request(ImmutableMap.of("subtype", "mcp_clear_auth", "serverName", server.name()));
+        }
+        if (server instanceof McpServer.Remote remote && remote.clientSecret().isPresent()) {
+            // Also drops the secret; Claude exits with an error when it has no such server, which leaves the same state.
+            claude(ImmutableMap.of(), "mcp", "remove", "--scope", "user", server.name());
+        }
+    }
+
+    /**
+     * Claude reads a client secret only from the profile's credentials, keyed by the server's name and entry, and only {@code mcp add}
+     * puts one there. The user-scope entry it also saves is never read: sessions take a strict server list.
+     */
+    private void saveClientSecret(McpServer.Remote server, String secret)
+    {
+        // add-json keys the secret by the name and URL alone, so it would never match an entry with headers, whose values would reach the command line.
+        if (!server.headers().isEmpty()) {
+            throw new AgentUnavailableException("Claude cannot sign in with a client secret to " + server.name() + ", which also sends headers");
+        }
+        String entry;
+        try {
+            entry = mapper.writeValueAsString(ClaudeMcpEntries.entry(server));
+        }
+        catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        }
+        // Claude refuses a name it already has; removing it also drops the earlier secret and sign-in, which this sign-in replaces.
+        claude(ImmutableMap.of(), "mcp", "remove", "--scope", "user", server.name());
+        ProviderCli.Result added = claude(ImmutableMap.of("MCP_CLIENT_SECRET", secret), "mcp", "add-json", "--scope", "user", "--client-secret", server.name(), entry);
+        // Claude still exits 0 when it saved the server but not the secret.
+        if (added.exitCode() != 0 || added.stderr().contains("couldn't be saved")) {
+            throw new AgentUnavailableException("Claude could not keep the client secret for " + server.name() + ": " + added.combinedOutput());
+        }
+    }
+
+    private ProviderCli.Result claude(Map<String, String> variables, String... arguments)
+    {
+        ProcessSpec spec = new ProcessSpec(new ProcessOwner(ProcessOwner.Kind.CLI_PROBE, "claude-mcp"), ImmutableList.<String>builder().add(executable).add(arguments).build(),
+                Path.of(System.getProperty("user.dir")).toAbsolutePath(), ImmutableMap.<String, String>builder().putAll(environment).putAll(variables).buildKeepingLast(),
+                OptionalInt.of(64 * 1024), 64 * 1024, REPLY_TIMEOUT, Duration.ofSeconds(3));
+        try {
+            return ProviderCli.run(supervisor, spec, "Claude CLI");
+        }
+        catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+            throw new AgentUnavailableException("Interrupted while Claude kept the client secret");
         }
     }
 

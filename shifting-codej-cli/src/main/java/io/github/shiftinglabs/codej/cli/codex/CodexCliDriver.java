@@ -497,6 +497,10 @@ public final class CodexCliDriver
     public McpSignIn mcpSignIn(McpServer server)
     {
         checkArgument(server instanceof McpServer.Remote, "A local command has no browser sign-in: %s", server.name());
+        // Codex reads a client secret only from its configuration, which the SDK passes on the command line.
+        if (((McpServer.Remote) server).clientSecret().isPresent()) {
+            throw new AgentUnavailableException("Codex cannot sign in to " + server.name() + " with a client secret");
+        }
         CodexAppServerClient client = mcpClient(ImmutableList.of(server));
         try {
             client.start();

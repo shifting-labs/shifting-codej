@@ -1690,6 +1690,11 @@ class TestCodexCliDriver
         assertThat(supervisor.probeArgv.getLast()).containsSequence("mcp", "logout").contains("mcp_servers.docs.url=\"https://mcp.example.com/mcp\"",
                 "mcp_oauth_credentials_store=\"file\"", "docs");
         assertThatThrownBy(() -> driver.mcpSignIn(catalog)).isInstanceOf(IllegalArgumentException.class);
+        int launched = supervisor.serverArgv.size();
+        assertThatThrownBy(() -> driver.mcpSignIn(new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp"), ImmutableMap.of(), Optional.of("client"),
+                Optional.of("secret"), Optional.empty(), ImmutableList.of())))
+                .isInstanceOf(AgentUnavailableException.class).hasMessage("Codex cannot sign in to docs with a client secret");
+        assertThat(supervisor.serverArgv).hasSize(launched);
     }
 
     @Test

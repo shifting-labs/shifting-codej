@@ -95,6 +95,49 @@ public class TestClaudeMcpControl
     }
 
     @Test
+    void aClientSecretGoesToTheProfileThroughClaudesOwnCommandBeforeTheSignIn()
+            throws Exception
+    {
+        FakeClaude claude = new FakeClaude();
+        ClaudeMcpControl control = new ClaudeMcpControl(claude, "/fake/claude", ImmutableMap.of("CLAUDE_CONFIG_DIR", "/profiles/work"), JSON);
+        McpServer confidential = new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp"), ImmutableMap.of(), Optional.of("client"),
+                Optional.of("client-secret-value"), Optional.of(8099), ImmutableList.of());
+
+        control.signIn(confidential, true).close();
+
+        List<ProcessSpec> commands = claude.commands();
+        assertThat(commands).extracting(ProcessSpec::argv).containsExactly(
+                ImmutableList.of("/fake/claude", "mcp", "remove", "--scope", "user", "docs"),
+                ImmutableList.of("/fake/claude", "mcp", "add-json", "--scope", "user", "--client-secret", "docs",
+                        "{\"type\":\"http\",\"url\":\"https://mcp.example.com/mcp\",\"oauth\":{\"clientId\":\"client\",\"callbackPort\":8099}}"));
+        // The secret travels in the command's environment, never its arguments, into the profile the sign-in then uses.
+        assertThat(commands.getLast().environment()).containsEntry("MCP_CLIENT_SECRET", "client-secret-value").containsEntry("CLAUDE_CONFIG_DIR", "/profiles/work");
+        assertThat(commands.getFirst().environment()).doesNotContainKey("MCP_CLIENT_SECRET");
+        assertThat(claude.requests).contains("mcp_authenticate:docs");
+
+        control.signOut(confidential);
+        assertThat(claude.commands().getLast().argv()).containsExactly("/fake/claude", "mcp", "remove", "--scope", "user", "docs");
+        control.signOut(DOCS);
+        assertThat(claude.commands()).hasSize(3);
+    }
+
+    @Test
+    void aClientSecretClaudeCouldNotKeepStopsTheSignIn()
+    {
+        FakeClaude claude = new FakeClaude();
+        claude.addOutput = "Server added, but the client secret couldn't be saved (keychain locked).";
+        ClaudeMcpControl control = new ClaudeMcpControl(claude, "/fake/claude", ImmutableMap.of(), JSON);
+
+        assertThatThrownBy(() -> control.signIn(new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp"), ImmutableMap.of(), Optional.of("client"),
+                Optional.of("secret"), Optional.empty(), ImmutableList.of()), true))
+                .isInstanceOf(AgentUnavailableException.class).hasMessageContaining("keychain locked");
+        assertThatThrownBy(() -> control.signIn(new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp"), ImmutableMap.of("X-Api-Key", "key"),
+                Optional.of("client"), Optional.of("secret"), Optional.empty(), ImmutableList.of()), true))
+                .isInstanceOf(AgentUnavailableException.class).hasMessageContaining("headers");
+        assertThat(claude.requests).doesNotContain("mcp_authenticate:docs");
+    }
+
+    @Test
     void aCancelledSignInFailsAndStopsTheSession()
     {
         FakeClaude claude = new FakeClaude();
@@ -155,6 +198,15 @@ public class TestClaudeMcpControl
         private final List<AtomicBoolean> closed = new CopyOnWriteArrayList<>();
         private final List<CompletableFuture<ProcessExit>> exits = new CopyOnWriteArrayList<>();
         private final AtomicBoolean signedIn = new AtomicBoolean();
+        private final List<ProcessSpec> commands = new CopyOnWriteArrayList<>();
+        /** What {@code claude mcp add-json} writes to stderr; it exits 0 either way. */
+        private volatile String addOutput = "";
+
+        /** The short {@code claude mcp} commands run so far. */
+        private List<ProcessSpec> commands()
+        {
+            return ImmutableList.copyOf(commands);
+        }
 
         /** Writes what Claude would to the debug log the last session was told to keep. */
         private void debugLog(String line)
@@ -177,6 +229,29 @@ public class TestClaudeMcpControl
         @Override
         public PreparedProcess prepare(ProcessSpec spec)
         {
+            if (!spec.argv().contains("--mcp-config")) {
+                commands.add(spec);
+                // Like Claude, remove fails when the profile has no such server.
+                boolean add = spec.argv().contains("add-json");
+                return new PreparedProcess()
+                {
+                    @Override
+                    public String launchId()
+                    {
+                        return "command";
+                    }
+
+                    @Override
+                    public ManagedProcess start(ProcessOutputSink output)
+                    {
+                        Process process = new Process(output, Optional.empty());
+                        String error = add ? addOutput : "No MCP server found with name: docs";
+                        output.onOutput(ProcessStream.STDERR, ByteBuffer.wrap(error.getBytes(StandardCharsets.UTF_8)).asReadOnlyBuffer());
+                        process.exit.complete(new ProcessExit(add ? 0 : 1, ProcessExit.Reason.EXITED, ProcessExit.TreeTermination.VERIFIED_STOPPED, Duration.ZERO, false, false));
+                        return process;
+                    }
+                };
+            }
             specs.add(spec);
             Path config = Path.of(spec.argv().get(spec.argv().indexOf("--mcp-config") + 1));
             try {

@@ -262,6 +262,12 @@ Claude CLI and Codex do all three; Antigravity reports `UNKNOWN` and cannot sign
 engine checks servers but cannot sign in. Each Codex home keeps its sign-ins in its own file, apart
 from every other Codex on the machine.
 
+A client registered with a secret takes it as `clientSecret`, beside its `clientId`. Claude CLI
+signs in with it: before the sign-in, `claude mcp add-json` keeps it in the profile's credentials,
+reading it from its environment, and lists the server in the profile's user settings, which sessions
+do not read. That server can send no headers. Codex reads a client secret only from its
+configuration, which would put it on a command line, so it refuses that sign-in.
+
 Calls to a server's tools are approved like the agent's other actions: Claude's permission mode and
 Codex's automatic reviewer decide them, and a call they pass on reaches your `ApprovalHandler` as an
 `Approval.ToolUse` such as `mcp__docs__search`. A Codex session that approves every command passes
