@@ -114,6 +114,22 @@ class TestAgentApiValues
     }
 
     @Test
+    void aClientSecretNeedsItsClientAndStaysOutOfTheServersText()
+    {
+        McpServer.Remote confidential = new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp"), ImmutableMap.of(), Optional.of("client"),
+                Optional.of("client-secret-value"), Optional.of(5555), ImmutableList.of());
+
+        assertThat(confidential.clientSecret()).contains("client-secret-value");
+        assertThat(confidential.withDeniedTools(ImmutableList.of("drop")).clientSecret()).contains("client-secret-value");
+        assertThat(confidential.toString()).doesNotContain("client-secret-value").contains("clientSecret=set");
+        assertThat(new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp")).clientSecret()).isEmpty();
+        assertThatThrownBy(() -> new McpServer.Remote("docs", URI.create("https://mcp.example.com"), ImmutableMap.of(), Optional.empty(), Optional.of("secret"),
+                Optional.empty(), ImmutableList.of())).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("client ID");
+        assertThatThrownBy(() -> new McpServer.Remote("docs", URI.create("https://mcp.example.com"), ImmutableMap.of(), Optional.of("client"), Optional.of(" "),
+                Optional.empty(), ImmutableList.of())).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void mcpServersDenyOnlyToolsClaudeCanName()
     {
         McpServer docs = new McpServer.Remote("docs", URI.create("https://mcp.example.com/mcp"), ImmutableMap.of("X-Api-Key", "secret"),
