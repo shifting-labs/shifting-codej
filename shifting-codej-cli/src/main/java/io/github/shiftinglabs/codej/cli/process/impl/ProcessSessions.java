@@ -22,15 +22,30 @@ import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
+import java.util.BitSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.function.LongFunction;
 
-/** Reads session membership even after a child changes process group and is reparented. */
+/** Reads session membership even after a child changes process group and is reparented, and process parents. */
 final class ProcessSessions
 {
-    private static final Optional<MethodHandle> GET_SESSION = sessionReader();
+    private static final Optional<MethodHandle> GET_SESSION = function(
+            "getsid",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT),
+            Linker.Option.captureCallState("errno"));
+    // macOS only. ProcessHandle copies the full record of every process, twice, to answer the same questions.
+    private static final Optional<MethodHandle> LIST_PIDS = function(
+            "proc_listallpids",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+    private static final Optional<MethodHandle> PROCESS_INFO = function(
+            "proc_pidinfo",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+    /** {@code PROC_PIDT_SHORTBSDINFO}, which is readable for the processes of every user. */
+    private static final int SHORT_INFO = 13;
+    private static final int SHORT_INFO_BYTES = 64;
+    private static final long SHORT_INFO_PARENT_OFFSET = 4;
     private static final long ERRNO_OFFSET = Linker.Option.captureStateLayout().byteOffset(MemoryLayout.PathElement.groupElement("errno"));
     private static final int NO_SUCH_PROCESS = 3;
 
@@ -55,6 +70,58 @@ final class ProcessSessions
         catch (Throwable failure) {
             return OptionalLong.empty();
         }
+    }
+
+    /** Returns every process ID on the machine, exited processes that were not reaped included. */
+    static BitSet running()
+    {
+        BitSet running = new BitSet();
+        if (LIST_PIDS.isPresent()) {
+            for (int capacity = 4096; ; capacity *= 2) {
+                try (Arena arena = Arena.ofConfined()) {
+                    MemorySegment pids = arena.allocate(ValueLayout.JAVA_INT, capacity);
+                    int count = (int) LIST_PIDS.orElseThrow().invokeExact(pids, (int) pids.byteSize());
+                    if (count <= 0) {
+                        break;
+                    }
+                    // A full buffer may have cut the list short.
+                    if (count < capacity) {
+                        for (int index = 0; index < count; index++) {
+                            running.set(pids.getAtIndex(ValueLayout.JAVA_INT, index));
+                        }
+                        return running;
+                    }
+                }
+                catch (Throwable failure) {
+                    break;
+                }
+            }
+        }
+        try (var processes = ProcessHandle.allProcesses()) {
+            processes.forEach(process -> running.set((int) process.pid()));
+        }
+        return running;
+    }
+
+    /** Returns a process's current parent, 0 when it has none, or empty when the process cannot be read. */
+    static OptionalLong parentOf(long pid)
+    {
+        if (PROCESS_INFO.isPresent()) {
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment info = arena.allocate(SHORT_INFO_BYTES, Integer.BYTES);
+                // The third argument also finds an exited process that its parent has not reaped.
+                int size = (int) PROCESS_INFO.orElseThrow().invokeExact((int) pid, SHORT_INFO, 1L, info, SHORT_INFO_BYTES);
+                if (size == SHORT_INFO_BYTES) {
+                    return OptionalLong.of(info.get(ValueLayout.JAVA_INT, SHORT_INFO_PARENT_OFFSET));
+                }
+            }
+            catch (Throwable failure) {
+                return OptionalLong.empty();
+            }
+        }
+        return ProcessHandle.of(pid).stream()
+                .mapToLong(process -> process.parent().map(ProcessHandle::pid).orElse(0L))
+                .findFirst();
     }
 
     static Optional<List<Long>> members(long session)
@@ -88,12 +155,11 @@ final class ProcessSessions
         }
     }
 
-    private static Optional<MethodHandle> sessionReader()
+    private static Optional<MethodHandle> function(String name, FunctionDescriptor descriptor, Linker.Option... options)
     {
         try {
             Linker linker = Linker.nativeLinker();
-            return linker.defaultLookup().find("getsid")
-                    .map(symbol -> linker.downcallHandle(symbol, FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT), Linker.Option.captureCallState("errno")));
+            return linker.defaultLookup().find(name).map(symbol -> linker.downcallHandle(symbol, descriptor, options));
         }
         catch (RuntimeException | LinkageError failure) {
             return Optional.empty();

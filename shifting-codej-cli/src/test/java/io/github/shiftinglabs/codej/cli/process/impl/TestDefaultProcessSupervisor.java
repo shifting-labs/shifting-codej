@@ -45,6 +45,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -523,6 +524,139 @@ class TestDefaultProcessSupervisor
         finally {
             ProcessHandle.of(descendantPid).ifPresent(ProcessHandle::destroyForcibly);
             process.stopAndVerify().toCompletableFuture().get(15, TimeUnit.SECONDS);
+        }
+    }
+
+    /** A tool's shell leaves the session, starts a server and exits, long after the launch settled. */
+    @Test
+    void stopsAServerThatAToolLeftBehindInItsOwnSession()
+            throws Exception
+    {
+        // One launch each: a find speeds up its launch's sampling. The shell stays 500 ms after starting the server,
+        // and the starts are spread so that sampling once a second would miss some.
+        List<StartedServer> servers = new ArrayList<>();
+        try {
+            for (String delay : ImmutableList.of("2", "2.25", "2.5", "2.75")) {
+                servers.add(startServer(inOwnSession("/bin/sh -c 'sleep " + delay + "; sleep 45 >/dev/null 2>&1 & echo $!; sleep 0.5'") + "; echo left; read value"));
+            }
+            for (StartedServer server : servers) {
+                server.awaitOutput("left");
+                assertThat(ProcessHandle.of(server.pid()).flatMap(ProcessHandle::parent).map(ProcessHandle::pid)).isNotEqualTo(Optional.of(server.process().pid()));
+                assertThat(ProcessSessions.sessionOf(server.pid()).orElseThrow()).isNotEqualTo(server.process().pid());
+            }
+            assertStopsWithItsServer(servers);
+        }
+        finally {
+            servers.forEach(StartedServer::kill);
+        }
+    }
+
+    /** A process loses its parent first and leaves the session later. */
+    @Test
+    void stopsAReparentedProcessThatLeavesTheSessionLater()
+            throws Exception
+    {
+        StartedServer server = startServer("sleep 0.5; /bin/sh -c '(sleep 1; exec " + inOwnSession("/bin/sleep 45") + ") >/dev/null 2>&1 & echo $!'; read value");
+        try {
+            long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+            while (ProcessSessions.sessionOf(server.pid()).orElseThrow() != server.pid() && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            assertThat(ProcessSessions.sessionOf(server.pid())).hasValue(server.pid());
+            assertStopsWithItsServer(ImmutableList.of(server));
+        }
+        finally {
+            server.kill();
+        }
+    }
+
+    /** The server starts so shortly before the stop that no sample has seen it. */
+    @Test
+    void stopsAServerStartedJustBeforeTheStop()
+            throws Exception
+    {
+        List<StartedServer> launches = new ArrayList<>();
+        try {
+            for (int index = 0; index < 8; index++) {
+                launches.add(startServer(inOwnSession("/bin/sh -c 'echo ready; read go; sleep 45 >/dev/null 2>&1 & echo $!; wait'") + "; read value"));
+            }
+            for (StartedServer launch : launches) {
+                launch.awaitOutput("ready");
+            }
+            // Sampling slows down to its longest pause.
+            Thread.sleep(700);
+            for (StartedServer launch : launches) {
+                launch.process().write(StandardCharsets.UTF_8.encode("go\n")).toCompletableFuture().get(5, TimeUnit.SECONDS);
+                launch.pid();
+                assertStopsWithItsServer(ImmutableList.of(launch));
+            }
+        }
+        finally {
+            launches.forEach(StartedServer::kill);
+        }
+    }
+
+    private static void assertStopsWithItsServer(List<StartedServer> servers)
+            throws Exception
+    {
+        for (StartedServer server : servers) {
+            assertThat(server.process().stopAndVerify().toCompletableFuture().get(15, TimeUnit.SECONDS)).isEqualTo(ProcessExit.TreeTermination.VERIFIED_STOPPED);
+            assertThat(awaitDead(server.pid(), Duration.ofSeconds(2))).as("server %s stopped", server.pid()).isTrue();
+        }
+    }
+
+    /** The script prints the server's process ID on its own line. */
+    private StartedServer startServer(String script)
+    {
+        StringBuffer output = new StringBuffer();
+        ManagedProcess process = supervisor.prepare(spec(script)).start((stream, bytes) -> {
+            if (stream == ProcessStream.STDOUT) {
+                output.append(StandardCharsets.UTF_8.decode(bytes));
+            }
+        });
+        return new StartedServer(process, output);
+    }
+
+    /** Stands in for setsid, which macOS lacks. Another command must follow it, or the shell runs it as the payload. */
+    private String inOwnSession(String command)
+            throws Exception
+    {
+        return "%s --enable-native-access=ALL-UNNAMED -cp %s %s %s".formatted(
+                Path.of(System.getProperty("java.home"), "bin", "java"),
+                new LaunchMarkerStore(launches).sessionLauncher("test-helper"),
+                ProcessSessionLauncher.class.getName(),
+                command);
+    }
+
+    private record StartedServer(ManagedProcess process, StringBuffer output)
+    {
+        long pid()
+                throws InterruptedException
+        {
+            return Long.parseLong(awaitOutput("[0-9]+"));
+        }
+
+        String awaitOutput(String line)
+                throws InterruptedException
+        {
+            long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
+            while (true) {
+                Optional<String> found = output.toString().lines().filter(value -> value.matches(line)).findFirst();
+                if (found.isPresent() && output.toString().endsWith("\n")) {
+                    return found.orElseThrow();
+                }
+                assertThat(System.nanoTime()).as("output %s", output).isLessThan(deadline);
+                Thread.sleep(2);
+            }
+        }
+
+        void kill()
+        {
+            process.close();
+            output.toString().lines().filter(value -> value.matches("[0-9]+")).map(Long::parseLong)
+                    .map(ProcessHandle::of).flatMap(Optional::stream).forEach(ProcessHandle::destroyForcibly);
+            // The terminal receipt is written into the launch directory after the stop completes.
+            process.exit().toCompletableFuture().copy().orTimeout(15, TimeUnit.SECONDS).join();
         }
     }
 

@@ -38,6 +38,25 @@ class TestProcessSessions
     }
 
     @Test
+    void readsTheSameProcessesAndParentsAsTheJdk()
+            throws Exception
+    {
+        Process child = new ProcessBuilder("/bin/sleep", "30").start();
+        try {
+            assertThat(ProcessSessions.running().get((int) child.pid())).isTrue();
+            assertThat(ProcessSessions.parentOf(child.pid())).hasValue(ProcessHandle.current().pid());
+            // The first process belongs to another user.
+            assertThat(ProcessSessions.running().get(1)).isTrue();
+            assertThat(ProcessSessions.parentOf(1)).hasValue(0);
+        }
+        finally {
+            child.destroyForcibly().waitFor();
+        }
+        assertThat(ProcessSessions.running().get((int) child.pid())).isFalse();
+        assertThat(ProcessSessions.parentOf(child.pid())).isEmpty();
+    }
+
+    @Test
     @EnabledOnOs(OS.LINUX)
     void readsALinuxKernelThreadAsSessionZero()
             throws IOException
