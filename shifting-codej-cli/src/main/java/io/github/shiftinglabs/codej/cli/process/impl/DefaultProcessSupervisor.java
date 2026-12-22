@@ -955,18 +955,13 @@ public final class DefaultProcessSupervisor
 
         private void observeDescendants()
         {
-            long nextSessionScan = 0;
+            DescendantSampler sampler = new DescendantSampler(payloadPid, ProcessSessions::running, ProcessSessions::parentOf, ProcessSessions::sessionOf);
             long pause = MIN_DESCENDANT_PAUSE_MILLIS;
             while (observingDescendants.get()) {
-                boolean found = sampleDescendants();
-                if (System.nanoTime() >= nextSessionScan) {
-                    found |= sampleSession();
-                    nextSessionScan = System.nanoTime() + Duration.ofMillis(250).toNanos();
-                }
-                // Each scan walks every process on the machine. A tree that stopped changing is scanned less often, up to
-                // MAX_DESCENDANT_PAUSE_MILLIS; the session scan still finds a child that leaves the group, so the longer
-                // pause only widens the window for one that also leaves the session.
-                pause = found ? MIN_DESCENDANT_PAUSE_MILLIS : Math.min(pause * 2, MAX_DESCENDANT_PAUSE_MILLIS);
+                // A tree that stopped changing is sampled less often, but never slower than MAX_DESCENDANT_PAUSE_MILLIS:
+                // a tool's shell can leave the session, start a process and exit at any time, and nothing links that
+                // process to this launch afterwards.
+                pause = sampleNewProcesses(sampler) ? MIN_DESCENDANT_PAUSE_MILLIS : Math.min(pause * 2, MAX_DESCENDANT_PAUSE_MILLIS);
                 if (!sleep(pause)) {
                     return;
                 }
@@ -974,46 +969,51 @@ public final class DefaultProcessSupervisor
         }
 
         /** Returns whether a descendant not seen before was recorded. */
-        private boolean sampleDescendants()
+        private boolean sampleNewProcesses(DescendantSampler sampler)
         {
             try {
-                boolean found = false;
-                for (ProcessHandle descendant : launcher.descendants().toList()) {
-                    found |= rememberDescendant(descendant);
-                }
-                return found;
+                return sampler.sample(pid -> {
+                    Optional<ProcessHandle> process = ProcessHandle.of(pid);
+                    process.ifPresent(this::rememberDescendant);
+                    return process.isPresent();
+                });
             }
             catch (RuntimeException failure) {
-                markDescendantTrackingIncomplete("Unable to enumerate descendants: " + failure.getClass().getSimpleName());
+                markDescendantTrackingIncomplete("Unable to sample new processes: " + failure.getClass().getSimpleName());
                 return false;
             }
         }
 
-        private boolean sampleSession()
+        /** Records every descendant whose line of parents still reaches the payload. */
+        private void sampleDescendants()
+        {
+            try {
+                launcher.descendants().forEach(this::rememberDescendant);
+            }
+            catch (RuntimeException failure) {
+                markDescendantTrackingIncomplete("Unable to enumerate descendants: " + failure.getClass().getSimpleName());
+            }
+        }
+
+        private void sampleSession()
         {
             try {
                 Optional<List<Long>> members = sessionMembers.apply(processSession);
                 if (members.isEmpty()) {
                     markDescendantTrackingIncomplete("Unable to enumerate the process session");
-                    return false;
+                    return;
                 }
-                boolean found = false;
-                for (ProcessHandle member : members.orElseThrow().stream().map(ProcessHandle::of).flatMap(Optional::stream).toList()) {
-                    found |= rememberDescendant(member);
-                }
-                return found;
+                members.orElseThrow().stream().map(ProcessHandle::of).flatMap(Optional::stream).forEach(this::rememberDescendant);
             }
             catch (RuntimeException failure) {
                 markDescendantTrackingIncomplete("Unable to enumerate the process session: " + failure.getClass().getSimpleName());
-                return false;
             }
         }
 
-        /** Returns whether the descendant was new to the launch marker. */
-        private boolean rememberDescendant(ProcessHandle descendant)
+        private void rememberDescendant(ProcessHandle descendant)
         {
             if (descendant.pid() == payloadPid) {
-                return false;
+                return;
             }
             Optional<Instant> startToken = descendant.info().startInstant();
             if (startToken.isEmpty()) {
@@ -1022,16 +1022,15 @@ public final class DefaultProcessSupervisor
                 if (descendant.isAlive()) {
                     markDescendantTrackingIncomplete("Unable to read the start token for descendant " + descendant.pid());
                 }
-                return false;
+                return;
             }
             ProcessIdentity identity = new ProcessIdentity(descendant.pid(), startToken.orElseThrow());
             synchronized (markerLock) {
                 if (identity.startToken().toString().equals(marker.descendantStartTokens().get(identity.pid()))) {
-                    return false;
+                    return;
                 }
                 marker = marker.withDescendant(identity);
                 store.write(marker);
-                return true;
             }
         }
 
@@ -1141,8 +1140,10 @@ public final class DefaultProcessSupervisor
                 if (verifiedStopped.get()) {
                     return ProcessExit.TreeTermination.VERIFIED_STOPPED;
                 }
-                // A blocked stdin write owns inputLock; stop the readers before closing their pipe.
+                // Ending the payload breaks the line of parents, so a child that has just left the session is recorded first.
+                sampleDescendants();
                 sampleSession();
+                // A blocked stdin write owns inputLock; stop the readers before closing their pipe.
                 terminateSession(processSession, spec.cancellationGrace());
                 launcher.descendants().forEach(ProcessHandle::destroyForcibly);
                 stopObservingDescendants();
