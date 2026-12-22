@@ -134,6 +134,20 @@ ADDITIVE_API_MEMBERS = {
         "    descriptor: ()Ljava/util/List;\n",
         f"  public {CODEJ}.SessionOptions$Builder mcpServer({CODEJ}.McpServer);\n"
         "    descriptor: (Lio/github/shiftinglabs/codej/McpServer;)Lio/github/shiftinglabs/codej/SessionOptions$Builder;\n\n",
+        # 0.174.0-6 lets a session name the tools of connected apps its agent may call.
+        f"  public {CODEJ}.SessionOptions(java.nio.file.Path, {CODEJ}.Access, boolean, java.util.Optional<java.lang.String>, "
+        "java.util.Optional<java.lang.String>, java.util.Optional<java.lang.String>, "
+        f"java.util.List<{CODEJ}.Tool>, {CODEJ}.ApprovalHandler, java.time.Duration, java.util.Optional<{CODEJ}.QuestionHandler>, "
+        "java.util.List<java.nio.file.Path>, java.util.List<java.lang.String>, java.util.List<java.nio.file.Path>, boolean, boolean, "
+        f"{CODEJ}.SessionOptions$Subagents, boolean, boolean, boolean, java.util.List<{CODEJ}.McpServer>, "
+        "java.util.Map<java.lang.String, java.util.List<java.lang.String>>);\n"
+        "    descriptor: (Ljava/nio/file/Path;Lio/github/shiftinglabs/codej/Access;ZLjava/util/Optional;Ljava/util/Optional;Ljava/util/Optional;"
+        "Ljava/util/List;Lio/github/shiftinglabs/codej/ApprovalHandler;Ljava/time/Duration;Ljava/util/Optional;Ljava/util/List;Ljava/util/List;"
+        "Ljava/util/List;ZZLio/github/shiftinglabs/codej/SessionOptions$Subagents;ZZZLjava/util/List;Ljava/util/Map;)V\n\n",
+        "\n  public java.util.Map<java.lang.String, java.util.List<java.lang.String>> appTools();\n"
+        "    descriptor: ()Ljava/util/Map;\n",
+        f"  public {CODEJ}.SessionOptions$Builder appTools(java.lang.String, java.util.List<java.lang.String>);\n"
+        "    descriptor: (Ljava/lang/String;Ljava/util/List;)Lio/github/shiftinglabs/codej/SessionOptions$Builder;\n\n",
     ),
     "legacy-driver-spi": (
         # 0.174.0-2: drivers may report MCP status and sign-ins, and a session context carries its MCP servers.
@@ -153,6 +167,21 @@ ADDITIVE_API_MEMBERS = {
         "Ljava/util/List;ZLjava/util/List;)V\n\n",
         f"\n  public java.util.List<{CODEJ}.McpServer> mcpServers();\n"
         "    descriptor: ()Ljava/util/List;\n",
+        # 0.174.0-6: a session context carries the app tools its agent may call.
+        f"  public {CODEJ}.cli.driver.AgentSessionContext(java.lang.String, java.nio.file.Path, java.nio.file.Path, "
+        f"java.nio.file.Path, {CODEJ}.cli.driver.AgentPermissionScope, java.util.Optional<{CODEJ}.cli.driver.AgentSessionRef>, "
+        f"{CODEJ}.cli.driver.AgentApprovalHandler, java.util.Optional<java.lang.String>, java.util.Optional<java.lang.String>, "
+        f"java.lang.String, java.util.List<{CODEJ}.Tool>, boolean, java.util.List<{CODEJ}.McpServer>, "
+        "java.util.Map<java.lang.String, java.util.List<java.lang.String>>);\n"
+        "    descriptor: (Ljava/lang/String;Ljava/nio/file/Path;Ljava/nio/file/Path;Ljava/nio/file/Path;"
+        "Lio/github/shiftinglabs/codej/cli/driver/AgentPermissionScope;Ljava/util/Optional;"
+        "Lio/github/shiftinglabs/codej/cli/driver/AgentApprovalHandler;Ljava/util/Optional;Ljava/util/Optional;Ljava/lang/String;"
+        "Ljava/util/List;ZLjava/util/List;Ljava/util/Map;)V\n\n",
+        "\n  public java.util.Map<java.lang.String, java.util.List<java.lang.String>> appTools();\n"
+        "    descriptor: ()Ljava/util/Map;\n",
+        # 0.174.0-6: whether SessionAccess permits reading the checkout.
+        "  public boolean hasCheckoutAccess();\n"
+        "    descriptor: ()Z\n\n",
         f"  public static final {TURN_FAILURE_KIND} DELIVERY_UNCERTAIN;\n"
         f"    descriptor: L{TURN_FAILURE_KIND.replace('.', '/')};\n",
         f"  public static final {ACTIVITY_STATE} STOPPED;\n"
@@ -161,9 +190,9 @@ ADDITIVE_API_MEMBERS = {
         f"    descriptor: L{LIFECYCLE_PHASE.replace('.', '/')};\n",
     ),
     "records-enums-runtime-constants": (
-        # 0.174.0-2 adds one component, mcpServers, at the end of both records.
-        (SESSION_OPTIONS_RECORD[:-1] + ', java.util.List mcpServers' + "]\n", SESSION_OPTIONS_RECORD + "\n"),
-        (SESSION_CONTEXT_RECORD[:-1] + ', java.util.List mcpServers' + "]\n", SESSION_CONTEXT_RECORD + "\n"),
+        # 0.174.0-2 adds one component, mcpServers, at the end of both records, and 0.174.0-6 adds appTools after it.
+        (SESSION_OPTIONS_RECORD[:-1] + ', java.util.List mcpServers, java.util.Map appTools' + "]\n", SESSION_OPTIONS_RECORD + "\n"),
+        (SESSION_CONTEXT_RECORD[:-1] + ', java.util.List mcpServers, java.util.Map appTools' + "]\n", SESSION_CONTEXT_RECORD + "\n"),
         f"{TURN_FAILURE_KIND}.DELIVERY_UNCERTAIN=DELIVERY_UNCERTAIN\n",
         (f"{TURN_FAILURE_KIND} enum [AUTHENTICATION_REQUIRED, DELIVERY_UNCERTAIN]\n",
          f"{TURN_FAILURE_KIND} enum [AUTHENTICATION_REQUIRED]\n"),
