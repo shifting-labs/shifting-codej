@@ -104,8 +104,10 @@ class TestProcessSessions
         Process unmarked = builder.start();
         builder.environment().clear();
         Process emptied = builder.start();
-        // Apple's own programs hide their environment.
-        Process hidden = new ProcessBuilder("/bin/sleep", "30").start();
+        // Apple's own programs hide their environment, unless System Integrity Protection is off, as on GitHub's Macs.
+        ProcessBuilder system = new ProcessBuilder("/bin/sleep", "30");
+        system.environment().put(ProcessSessions.LAUNCH_VARIABLE, "launch-1");
+        Process hidden = system.start();
         try {
             assertThat(marked.inputReader().readLine()).isEqualTo("ready");
             assertThat(unmarked.inputReader().readLine()).isEqualTo("ready");
@@ -116,7 +118,7 @@ class TestProcessSessions
             assertThat(ProcessSessions.carriesLaunch(unmarked.pid(), "launch-1")).isFalse();
             assertThat(ProcessSessions.mayHideLaunch(unmarked.pid())).isFalse();
             assertThat(ProcessSessions.mayHideLaunch(emptied.pid())).isTrue();
-            assertThat(ProcessSessions.mayHideLaunch(hidden.pid())).isEqualTo(!ProcessSessions.LINUX);
+            assertThat(ProcessSessions.mayHideLaunch(hidden.pid())).isNotEqualTo(ProcessSessions.carriesLaunch(hidden.pid(), "launch-1"));
         }
         finally {
             marked.destroyForcibly();
