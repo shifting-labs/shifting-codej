@@ -89,6 +89,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -178,6 +179,12 @@ public final class ClaudeCliDriver
             "USER",
             "XDG_CONFIG_HOME");
 
+    /**
+     * What each installed Claude supports, by the last release that passed its checks. Any driver of that installation reads it, since an
+     * application builds one per set of settings.
+     */
+    private static final Map<Installation, Support> CHECKED = new ConcurrentHashMap<>();
+
     private final String executable;
     private final AgentLaneId laneId;
     private final String label;
@@ -190,10 +197,7 @@ public final class ClaudeCliDriver
     private final ObjectMapper objectMapper;
     private final PermissionBroker permissions;
     private final Set<ClaudeSession> sessions = ConcurrentHashMap.newKeySet();
-    private volatile boolean forwardSubagentText = true;
-    private volatile boolean steering;
-    private volatile boolean reviewChildAgents;
-    private volatile boolean sessionCost = true;
+    private volatile Support support = Support.UNCHECKED;
     private volatile boolean closed;
 
     /**
@@ -346,8 +350,8 @@ public final class ClaudeCliDriver
         // Forwarded child messages identify the Agent invocation that owns their execution.
         return new AgentCapabilities(
                 true,
-                forwardSubagentText,
-                steering,
+                support.forwardSubagentText(),
+                support.steering(),
                 ImmutableSet.copyOf(AgentPermissionPolicy.values()),
                 ImmutableSet.of("text/plain", "text/plain; charset=utf-8"));
     }
@@ -355,14 +359,21 @@ public final class ClaudeCliDriver
     @Override
     public boolean reviewChildAgents()
     {
-        return reviewChildAgents;
+        return support.reviewChildAgents();
     }
 
     @Override
     public AgentProviderStatus probe()
     {
+        Installation installation = new Installation(executable, claudeHome);
+        Support known = CHECKED.getOrDefault(installation, Support.UNCHECKED);
+        // A release that passed answers the other questions the same again, so only its sign-in is asked anew, beside the version that shows
+        // it is still that release: each program starts behind a launcher, which is about half of its time.
+        Optional<FutureTask<AuthenticationProbe>> asked = known.release().map(_ -> startAuthenticationProbe());
         try {
             ProviderCli.Result versionResult = run(executable, "--version");
+            // Waited for whatever the version says, so a refused release leaves no program of this check running.
+            Optional<AuthenticationProbe> signIn = asked.isPresent() ? Optional.of(asked.orElseThrow().get()) : Optional.empty();
             if (versionResult.truncated()) {
                 return status(AgentProviderStatus.Readiness.TEMPORARILY_UNAVAILABLE, Optional.empty(), "Claude CLI version output was truncated");
             }
@@ -381,52 +392,61 @@ public final class ClaudeCliDriver
                         "Unsupported Claude CLI version; expected " + MINIMUM_VERSION + " or newer. Run claude update, then check again.");
             }
 
-            ProviderCli.Result help = run(executable, "--help");
-            if (help.truncated()) {
-                return status(AgentProviderStatus.Readiness.TEMPORARILY_UNAVAILABLE, Optional.of(version.toString()), "Claude CLI help output was truncated");
+            if (known.release().equals(parsed)) {
+                support = known;
             }
-            if (help.exitCode() != 0) {
-                return status(AgentProviderStatus.Readiness.TEMPORARILY_UNAVAILABLE, Optional.of(version.toString()), "claude --help failed: " + help.combinedOutput());
+            else {
+                ProviderCli.Result help = run(executable, "--help");
+                if (help.truncated()) {
+                    return status(AgentProviderStatus.Readiness.TEMPORARILY_UNAVAILABLE, Optional.of(version.toString()), "Claude CLI help output was truncated");
+                }
+                if (help.exitCode() != 0) {
+                    return status(AgentProviderStatus.Readiness.TEMPORARILY_UNAVAILABLE, Optional.of(version.toString()), "claude --help failed: " + help.combinedOutput());
+                }
+                Optional<String> missing = REQUIRED_FLAGS.stream()
+                        .filter(flag -> !help.stdout().contains(flag))
+                        .findFirst();
+                if (missing.isPresent()) {
+                    return status(AgentProviderStatus.Readiness.UNSUPPORTED, Optional.of(version.toString()), "Claude CLI does not support " + missing.orElseThrow());
+                }
+                if (!help.stdout().contains("\"auto\"")) {
+                    return status(AgentProviderStatus.Readiness.UNSUPPORTED, Optional.of(version.toString()), "Claude CLI does not support auto permission mode");
+                }
+                boolean forwardSubagentText = version.compareTo(SUBAGENT_TEXT_VERSION) >= 0
+                        && help.stdout().contains("--forward-subagent-text");
+                support = new Support(
+                        parsed,
+                        forwardSubagentText,
+                        version.compareTo(STEERING_VERSION) >= 0 && help.stdout().contains("--input-format"),
+                        // A review child is visible only through forwarded text, and gated only on a release with the verified hook input.
+                        forwardSubagentText && version.compareTo(REVIEW_CHILD_VERSION) >= 0,
+                        version.compareTo(SESSION_COST_VERSION) >= 0);
+                ProviderCli.Result defaults = run(executable, "auto-mode", "defaults");
+                if (defaults.timedOut()) {
+                    return status(AgentProviderStatus.Readiness.TEMPORARILY_UNAVAILABLE, Optional.of(version.toString()), "Claude auto-mode defaults timed out");
+                }
+                if (defaults.truncated()) {
+                    return status(AgentProviderStatus.Readiness.TEMPORARILY_UNAVAILABLE, Optional.of(version.toString()), "Claude auto-mode defaults output was truncated");
+                }
+                if (defaults.exitCode() != 0) {
+                    return status(
+                            AgentProviderStatus.Readiness.TEMPORARILY_UNAVAILABLE,
+                            Optional.of(version.toString()),
+                            "claude auto-mode defaults failed: " + defaults.combinedOutput());
+                }
+                if (!supportsAutoModeHardDeny(defaults.stdout())) {
+                    return status(AgentProviderStatus.Readiness.UNSUPPORTED, Optional.of(version.toString()), "Claude CLI does not support auto-mode hard-deny rules");
+                }
+                CHECKED.put(installation, support);
             }
-            Optional<String> missing = REQUIRED_FLAGS.stream()
-                    .filter(flag -> !help.stdout().contains(flag))
-                    .findFirst();
-            if (missing.isPresent()) {
-                return status(AgentProviderStatus.Readiness.UNSUPPORTED, Optional.of(version.toString()), "Claude CLI does not support " + missing.orElseThrow());
-            }
-            if (!help.stdout().contains("\"auto\"")) {
-                return status(AgentProviderStatus.Readiness.UNSUPPORTED, Optional.of(version.toString()), "Claude CLI does not support auto permission mode");
-            }
-            forwardSubagentText = version.compareTo(SUBAGENT_TEXT_VERSION) >= 0
-                    && help.stdout().contains("--forward-subagent-text");
-            // A review child is visible only through forwarded text, and gated only on a release with the verified hook input.
-            reviewChildAgents = forwardSubagentText && version.compareTo(REVIEW_CHILD_VERSION) >= 0;
-            steering = version.compareTo(STEERING_VERSION) >= 0 && help.stdout().contains("--input-format");
-            sessionCost = version.compareTo(SESSION_COST_VERSION) >= 0;
-            ProviderCli.Result defaults = run(executable, "auto-mode", "defaults");
-            if (defaults.timedOut()) {
-                return status(AgentProviderStatus.Readiness.TEMPORARILY_UNAVAILABLE, Optional.of(version.toString()), "Claude auto-mode defaults timed out");
-            }
-            if (defaults.truncated()) {
-                return status(AgentProviderStatus.Readiness.TEMPORARILY_UNAVAILABLE, Optional.of(version.toString()), "Claude auto-mode defaults output was truncated");
-            }
-            if (defaults.exitCode() != 0) {
-                return status(
-                        AgentProviderStatus.Readiness.TEMPORARILY_UNAVAILABLE,
-                        Optional.of(version.toString()),
-                        "claude auto-mode defaults failed: " + defaults.combinedOutput());
-            }
-            if (!supportsAutoModeHardDeny(defaults.stdout())) {
-                return status(AgentProviderStatus.Readiness.UNSUPPORTED, Optional.of(version.toString()), "Claude CLI does not support auto-mode hard-deny rules");
-            }
-            AuthenticationProbe authentication = probeAuthentication();
+            AuthenticationProbe authentication = signIn.isPresent() ? signIn.orElseThrow() : probeAuthentication();
             if (authentication.readiness() != AgentProviderStatus.Readiness.READY) {
                 return status(authentication.readiness(), Optional.of(version.toString()), authentication.diagnostic());
             }
             return status(
-                    forwardSubagentText ? AgentProviderStatus.Readiness.READY : AgentProviderStatus.Readiness.DEGRADED,
+                    support.forwardSubagentText() ? AgentProviderStatus.Readiness.READY : AgentProviderStatus.Readiness.DEGRADED,
                     Optional.of(version.toString()),
-                    forwardSubagentText
+                    support.forwardSubagentText()
                             ? authentication.diagnostic()
                             : authentication.diagnostic() + "; subagent transcript forwarding is unavailable");
         }
@@ -434,11 +454,12 @@ public final class ClaudeCliDriver
             Thread.currentThread().interrupt();
             return status(AgentProviderStatus.Readiness.TEMPORARILY_UNAVAILABLE, Optional.empty(), "Claude CLI probe was interrupted");
         }
-        catch (RuntimeException e) {
-            AgentProviderStatus.Readiness readiness = e.getCause() instanceof IOException
+        catch (RuntimeException | ExecutionException e) {
+            Throwable failure = e instanceof ExecutionException ? e.getCause() : e;
+            AgentProviderStatus.Readiness readiness = failure.getCause() instanceof IOException
                     ? AgentProviderStatus.Readiness.CLI_MISSING
                     : AgentProviderStatus.Readiness.TEMPORARILY_UNAVAILABLE;
-            return status(readiness, Optional.empty(), "Claude CLI is not available: " + e.getMessage());
+            return status(readiness, Optional.empty(), "Claude CLI is not available: " + failure.getMessage());
         }
     }
 
@@ -492,7 +513,7 @@ public final class ClaudeCliDriver
         if (streamingInput) {
             argv.add("--input-format", "stream-json");
         }
-        if (forwardSubagentText) {
+        if (support.forwardSubagentText()) {
             argv.add("--forward-subagent-text");
         }
         model.ifPresent(value -> argv.add("--model", value));
@@ -515,9 +536,9 @@ public final class ClaudeCliDriver
             // Keep new provider workflow/delegation tools out of a session whose children only read. Agent starts only the
             // read-only Explore children the broker's gate admits, on a release where that gate was verified.
             argv.add("--disable-slash-commands", "--tools", "Bash,Glob,Grep,Read,Edit,Write,NotebookEdit,WebFetch,WebSearch,TaskCreate,TaskUpdate,TaskList,TaskGet,TaskOutput,TaskStop"
-                    + (reviewChildAgents && !permissionScope.noSubagents() ? ",Agent" : ""));
+                    + (support.reviewChildAgents() && !permissionScope.noSubagents() ? ",Agent" : ""));
         }
-        if (permissionScope.access() == SessionAccess.TOOLS_ONLY || permissionScope.noSubagents() || (!reviewChildAgents && registration.rootTools())) {
+        if (permissionScope.access() == SessionAccess.TOOLS_ONLY || permissionScope.noSubagents() || (!support.reviewChildAgents() && registration.rootTools())) {
             // Older releases lack verified child identity in hooks; keep root-only tools with the only agent.
             // A tools-only session starts no children at all: one would inherit its root-only tools.
             argv.add("--disallowedTools", "Agent,Task,Skill,Workflow,SendMessage");
@@ -602,6 +623,13 @@ public final class ClaudeCliDriver
     {
         String first = output.strip().split("\\s+", 2)[0];
         return RELEASE.matcher(first).matches() ? Optional.of(Version.parse(first)) : Optional.empty();
+    }
+
+    private FutureTask<AuthenticationProbe> startAuthenticationProbe()
+    {
+        FutureTask<AuthenticationProbe> probe = new FutureTask<>(this::probeAuthentication);
+        Thread.ofVirtual().name("claude-sign-in-probe").start(probe);
+        return probe;
     }
 
     private AuthenticationProbe probeAuthentication()
@@ -732,6 +760,13 @@ public final class ClaudeCliDriver
     {
         Path java = Path.of(home, "bin", "java");
         return java.isAbsolute() && Files.isRegularFile(java) && Files.isExecutable(java);
+    }
+
+    private record Installation(String executable, Path home) {}
+
+    private record Support(Optional<Version> release, boolean forwardSubagentText, boolean steering, boolean reviewChildAgents, boolean sessionCost)
+    {
+        private static final Support UNCHECKED = new Support(Optional.empty(), true, false, false, true);
     }
 
     private record AuthenticationProbe(AgentProviderStatus.Readiness readiness, String diagnostic)
@@ -951,9 +986,9 @@ public final class ClaudeCliDriver
         private ClaudeRunningTurn(ClaudeSession session, AgentTurnCommand command, boolean resume)
         {
             this.session = requireNonNull(session, "session is null");
-            this.mapper = new ClaudeEventMapper(session.redactor, permissions.server(), sessionCost);
+            this.mapper = new ClaudeEventMapper(session.redactor, permissions.server(), support.sessionCost());
             this.reference = new ProviderTurnRef(command.turnId());
-            streamingInput = steering && !session.context.restricted();
+            streamingInput = support.steering() && !session.context.restricted();
             // Another task may have made a branch since the last turn; the sandbox settings name what exists now.
             session.registration.refreshSettings().run();
             List<AgentAttachment> attachments = attachments(session.context, command.attachments());
