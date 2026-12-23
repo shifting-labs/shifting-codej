@@ -162,6 +162,7 @@ Each release adds a row.
 
 | shifting-codej | Codex | Jackson | Anthropic SDK |
 | --- | --- | --- | --- |
+| 0.179.0-2 | 0.179.0 | 2.19.4, ordinary dependency | 3.8.0, optional |
 | 0.179.0-1 | 0.179.0 | 2.19.4, ordinary dependency | 3.8.0, optional |
 | 0.174.0-11 | 0.174.0 | 2.19.4, ordinary dependency | 3.8.0, optional |
 | 0.174.0-10 | 0.174.0 | 2.19.4, ordinary dependency | 3.8.0, optional |
