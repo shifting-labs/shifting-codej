@@ -36,11 +36,14 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
@@ -51,7 +54,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -65,6 +70,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class TestDefaultProcessSupervisor
 {
     private static final ProcessOwner PROBE = new ProcessOwner(ProcessOwner.Kind.CLI_PROBE, "test-probe");
+    /** Perl leaves the session within milliseconds; {@link #inOwnSession} would mostly still be starting when the stop ends it. */
+    private static final String TOOL = "/usr/bin/perl -MPOSIX -e 'POSIX::setsid(); if (fork) { select(undef, undef, undef, 0.3); exit } exec @ARGV'";
+    private static final String TOOL_AS_LAST_ACT = "stopping() { %s & exit 7; }; trap stopping TERM; echo ready; while :; do sleep 45 & wait; done";
 
     @TempDir
     private Path worktree;
@@ -596,6 +604,205 @@ class TestDefaultProcessSupervisor
         }
     }
 
+    /** The tool starts its server while the launch is being stopped, so its parents can be gone before anything has read it. */
+    @Test
+    void stopsAServerStartedDuringTheStop()
+            throws Exception
+    {
+        List<StoppedLaunch> launches = stopWithServers(48, "echo ready; read go; %s & read value", Duration.ofMillis(100), (launch, index) -> {
+            launch.process().write(StandardCharsets.UTF_8.encode("go\n")).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            Thread.sleep(index % 16 * 3L);
+        });
+        assertServersStopped(launches);
+    }
+
+    /** The agent answers the stop by starting a tool and still exits by itself. */
+    @Test
+    void stopsAServerStartedInTheGracePeriod()
+            throws Exception
+    {
+        List<StoppedLaunch> launches = stopWithServers(16, TOOL_AS_LAST_ACT, Duration.ofSeconds(2), (_, _) -> {});
+        assertServersStopped(launches);
+        assertThat(launches).extracting(StoppedLaunch::exitCode).containsOnly(7);
+    }
+
+    /** The tool left the session before the stop, and starts its server when the stop ends it. */
+    @Test
+    void stopsAServerStartedByAToolThatTheStopEnds()
+            throws Exception
+    {
+        String tool = "/usr/bin/perl -MPOSIX -e '$SIG{TERM} = sub { fork || exec @ARGV; exit }; POSIX::setsid(); $| = 1; print \"ready\\n\"; sleep 1 while 1' ";
+        assertServersStopped(stopWithServers(8, tool + "%s & read value", Duration.ofMillis(100), (_, _) -> {}));
+    }
+
+    @Test
+    void looksForNewDescendantsBeforeCallingThemGone()
+            throws Exception
+    {
+        for (int index = 0; index < 8; index++) {
+            StartedServer server = startServer("echo ready; read go; sleep 45 >/dev/null 2>&1 & echo $!; read value");
+            try {
+                server.awaitOutput("ready");
+                Method gone = server.process().getClass().getDeclaredMethod("descendantsGone");
+                gone.setAccessible(true);
+                // By now the observer looks ten times a second only, so it has mostly not seen the server yet.
+                Thread.sleep(200);
+                server.process().write(StandardCharsets.UTF_8.encode("go\n")).toCompletableFuture().get(5, TimeUnit.SECONDS);
+                server.pid();
+                assertThat(gone.invoke(server.process())).isEqualTo(false);
+            }
+            finally {
+                server.kill();
+            }
+        }
+    }
+
+    @Test
+    void reportsTheExitWhenDescendantsCannotBeRecorded()
+            throws Exception
+    {
+        StartedServer server = startServer("echo ready; read go; sleep 45 >/dev/null 2>&1 & echo $!");
+        try {
+            server.awaitOutput("ready");
+            // The observer pauses for 100 ms by now, so the server is mostly found when the agent has already exited.
+            Thread.sleep(200);
+            Files.setPosixFilePermissions(launches, PosixFilePermissions.fromString("r-x------"));
+            server.process().write(StandardCharsets.UTF_8.encode("go\n")).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertThat(server.process().exit().toCompletableFuture().get(15, TimeUnit.SECONDS).treeTermination()).isEqualTo(ProcessExit.TreeTermination.UNVERIFIABLE);
+            assertThat(server.process().stopAndVerify().toCompletableFuture().get(15, TimeUnit.SECONDS)).isEqualTo(ProcessExit.TreeTermination.UNVERIFIABLE);
+            assertThat(ProcessHandle.of(server.pid()).filter(ProcessHandle::isAlive)).isEmpty();
+        }
+        finally {
+            Files.setPosixFilePermissions(launches, PosixFilePermissions.fromString("rwx------"));
+            server.kill();
+        }
+    }
+
+    private static void assertServersStopped(List<StoppedLaunch> launches)
+    {
+        assertThat(launches).noneMatch(launch -> launch.termination() == ProcessExit.TreeTermination.VERIFIED_STOPPED && launch.serverRuns());
+        // On an overloaded machine a tool can come and go between two samples, and then the stop rightly claims nothing.
+        assertThat(launches).filteredOn(launch -> launch.termination() == ProcessExit.TreeTermination.UNVERIFIABLE).hasSizeLessThanOrEqualTo(launches.size() / 8);
+    }
+
+    /** Such a process may be this launch's server, whose parents were gone before anything read them, or someone else's. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void neverVerifiesAStopWhileAProcessNobodyCanExplainRuns(boolean workFinished)
+            throws Exception
+    {
+        ProcessBuilder builder = new ProcessBuilder("/bin/sleep", "45");
+        builder.environment().clear();
+        Process unexplained = builder.start();
+        ManagedProcess process = supervisor.prepare(spec("read value")).start((stream, bytes) -> {});
+        try {
+            addUnexplained(process, unexplained.pid());
+            CompletionStage<ProcessExit.TreeTermination> stop = workFinished ? process.stopAfterWorkFinished() : process.stopAndVerify();
+            // The provider's word that the work finished settles a gap like this one.
+            assertThat(stop.toCompletableFuture().get(15, TimeUnit.SECONDS))
+                    .isEqualTo(workFinished ? ProcessExit.TreeTermination.VERIFIED_STOPPED : ProcessExit.TreeTermination.UNVERIFIABLE);
+            assertThat(new LaunchMarkerStore(launches).read(process.launchId()).orElseThrow().descendantTrackingIncomplete()).isTrue();
+            assertThat(unexplained.isAlive()).isTrue();
+            // Otherwise no stop would ever notice such a process.
+            assertThat(samplerField(process, "stopping")).isEqualTo(true);
+        }
+        finally {
+            unexplained.destroyForcibly();
+            process.close();
+            process.exit().toCompletableFuture().get(15, TimeUnit.SECONDS);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void addUnexplained(ManagedProcess process, long pid)
+            throws Exception
+    {
+        ((Set<ProcessBirth>) samplerField(process, "unexplained")).add(ProcessSessions.birthOf(pid).orElseThrow());
+    }
+
+    private static Object samplerField(ManagedProcess process, String name)
+            throws Exception
+    {
+        Field sampler = process.getClass().getDeclaredField("sampler");
+        sampler.setAccessible(true);
+        Field field = DescendantSampler.class.getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(sampler.get(process));
+    }
+
+    @Test
+    void marksEverythingALaunchStarts()
+            throws Exception
+    {
+        StringBuilder stdout = new StringBuilder();
+        CountDownLatch reported = new CountDownLatch(1);
+        ManagedProcess process = supervisor.prepare(spec("/bin/sh -c 'echo $CODEJ_LAUNCH_ID'")).start(firstStdoutLine(stdout, reported));
+        process.exit().toCompletableFuture().get(15, TimeUnit.SECONDS);
+        assertThat(stdout.toString().trim()).isEqualTo(process.launchId());
+    }
+
+    /** The script's placeholder is the tool, which starts a server in its own session. */
+    private List<StoppedLaunch> stopWithServers(int launches, String script, Duration grace, BeforeStop beforeStop)
+            throws Exception
+    {
+        List<StartedServer> started = new ArrayList<>();
+        List<Path> servers = new ArrayList<>();
+        List<ProcessExit.TreeTermination> terminations = new ArrayList<>();
+        try {
+            for (int index = 0; index < launches; index++) {
+                Path server = worktree.resolve("server-" + index);
+                servers.add(server);
+                started.add(startServer(script.formatted(TOOL + " /bin/sh -c 'echo $$ > " + server + "; exec sleep 45'"), grace));
+                if (started.size() % 8 != 0) {
+                    continue;
+                }
+                List<CompletableFuture<ProcessExit.TreeTermination>> stops = new ArrayList<>();
+                for (int current = started.size() - 8; current < started.size(); current++) {
+                    started.get(current).awaitOutput("ready");
+                    beforeStop.run(started.get(current), current);
+                    stops.add(started.get(current).process().stopAndVerify().toCompletableFuture());
+                }
+                for (CompletableFuture<ProcessExit.TreeTermination> stop : stops) {
+                    terminations.add(stop.get(15, TimeUnit.SECONDS));
+                }
+            }
+            // A tool that was missed would still be starting its server.
+            Thread.sleep(500);
+            List<StoppedLaunch> stopped = new ArrayList<>();
+            for (int index = 0; index < launches; index++) {
+                ProcessExit exit = started.get(index).process().exit().toCompletableFuture().get(15, TimeUnit.SECONDS);
+                stopped.add(new StoppedLaunch(terminations.get(index), exit.exitCode(), runningServer(servers.get(index)).isPresent()));
+            }
+            return stopped;
+        }
+        finally {
+            servers.forEach(server -> runningServer(server).ifPresent(ProcessHandle::destroyForcibly));
+            started.forEach(StartedServer::kill);
+        }
+    }
+
+    private record StoppedLaunch(ProcessExit.TreeTermination termination, int exitCode, boolean serverRuns) {}
+
+    private static Optional<ProcessHandle> runningServer(Path server)
+    {
+        try {
+            // The file is empty when the server was stopped while it wrote its ID.
+            return Files.readString(server).lines().findFirst().map(Long::parseLong).flatMap(ProcessHandle::of).filter(ProcessHandle::isAlive);
+        }
+        catch (NoSuchFileException e) {
+            return Optional.empty();
+        }
+        catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private interface BeforeStop
+    {
+        void run(StartedServer launch, int index)
+                throws Exception;
+    }
+
     private static void assertStopsWithItsServer(List<StartedServer> servers)
             throws Exception
     {
@@ -608,8 +815,13 @@ class TestDefaultProcessSupervisor
     /** The script prints the server's process ID on its own line. */
     private StartedServer startServer(String script)
     {
+        return startServer(script, Duration.ofMillis(100));
+    }
+
+    private StartedServer startServer(String script, Duration grace)
+    {
         StringBuffer output = new StringBuffer();
-        ManagedProcess process = supervisor.prepare(spec(script)).start((stream, bytes) -> {
+        ManagedProcess process = supervisor.prepare(spec(PROBE, script, grace)).start((stream, bytes) -> {
             if (stream == ProcessStream.STDOUT) {
                 output.append(StandardCharsets.UTF_8.decode(bytes));
             }
@@ -908,6 +1120,9 @@ class TestDefaultProcessSupervisor
         Method observe = process.getClass().getDeclaredMethod("rememberDescendant", ProcessHandle.class);
         observe.setAccessible(true);
         observe.invoke(process, descendant);
+        Method save = process.getClass().getDeclaredMethod("save");
+        save.setAccessible(true);
+        save.invoke(process);
     }
 
     @Test
@@ -1178,6 +1393,11 @@ class TestDefaultProcessSupervisor
 
     private ProcessSpec spec(ProcessOwner owner, String script)
     {
+        return spec(owner, script, Duration.ofMillis(100));
+    }
+
+    private ProcessSpec spec(ProcessOwner owner, String script, Duration grace)
+    {
         return new ProcessSpec(
                 owner,
                 ImmutableList.of("/bin/sh", "-c", script),
@@ -1186,7 +1406,7 @@ class TestDefaultProcessSupervisor
                 OptionalInt.of(1024),
                 1024,
                 Duration.ofSeconds(20),
-                Duration.ofMillis(100));
+                grace);
     }
 
     /** Bash may warn on stderr about the launched job's process group; the scripts print their PID on stdout. */
