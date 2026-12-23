@@ -92,6 +92,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 
+import static com.google.common.collect.ImmutableList.toImmutableList;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -817,6 +818,50 @@ class TestClaudeCliDriver
                 assertThat(driver.probe().readiness()).isEqualTo(AgentProviderStatus.Readiness.UNSUPPORTED);
                 assertThat(supervisor.authenticationProbes).isZero();
             }
+        }
+    }
+
+    @Test
+    void asksACheckedReleaseOnlyForItsSignIn()
+    {
+        supervisor.versionOutput = "2.1.295";
+        try (ClaudeCliDriver driver = driver(supervisor)) {
+            assertThat(driver.probe().readiness()).isEqualTo(AgentProviderStatus.Readiness.READY);
+            supervisor.specs.clear();
+            supervisor.authentication("{\"loggedIn\":false}", "", 1);
+            assertThat(driver.probe().readiness()).isEqualTo(AgentProviderStatus.Readiness.AUTHENTICATION_REQUIRED);
+            assertThat(supervisor.questions()).containsExactlyInAnyOrder("--version", "--json");
+        }
+
+        // An application builds another driver of the same installation for other settings; it knows what the release supports at once.
+        ScriptedProcessSupervisor another = new ScriptedProcessSupervisor();
+        another.versionOutput = "2.1.295";
+        try (ClaudeCliDriver driver = driver(another)) {
+            AgentProviderStatus status = driver.probe();
+            assertThat(status.readiness()).isEqualTo(AgentProviderStatus.Readiness.READY);
+            assertThat(status.capabilities().steering()).isTrue();
+            assertThat(another.questions()).containsExactlyInAnyOrder("--version", "--json");
+        }
+    }
+
+    @Test
+    void checksAnUpdatedReleaseInFull()
+    {
+        supervisor.versionOutput = "2.1.294";
+        try (ClaudeCliDriver driver = driver(supervisor)) {
+            assertThat(driver.probe().capabilities().steering()).isFalse();
+
+            supervisor.versionOutput = "2.1.295";
+            supervisor.autoModeExitCode = 1;
+            assertThat(driver.probe().readiness()).isEqualTo(AgentProviderStatus.Readiness.TEMPORARILY_UNAVAILABLE);
+
+            // Only a release that passed is remembered.
+            supervisor.autoModeExitCode = 0;
+            supervisor.specs.clear();
+            AgentProviderStatus status = driver.probe();
+            assertThat(status.readiness()).isEqualTo(AgentProviderStatus.Readiness.READY);
+            assertThat(status.capabilities().steering()).isTrue();
+            assertThat(supervisor.questions()).containsExactlyInAnyOrder("--version", "--help", "defaults", "--json");
         }
     }
 
@@ -2407,6 +2452,12 @@ class TestClaudeCliDriver
         private boolean failNextPromptWrite;
         private boolean failNextPromptClose;
         private Optional<CompletableFuture<Void>> nextPromptWrite = Optional.empty();
+
+        /** The last argument of each program started. */
+        private List<String> questions()
+        {
+            return specs.stream().map(spec -> spec.argv().getLast()).collect(toImmutableList());
+        }
 
         @Override
         public PreparedProcess prepare(ProcessSpec spec)
