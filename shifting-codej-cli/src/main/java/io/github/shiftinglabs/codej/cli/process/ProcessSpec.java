@@ -31,6 +31,8 @@ import static java.util.Objects.requireNonNull;
  * <p>A present stdout capture limit bounds retained command output. An absent limit selects
  * lossless protocol streaming through a bounded queue; adapters bound individual records.
  * A zero maximum runtime leaves the process running until it exits or its owner stops it.
+ * The supervisor adds {@code CODEJ_LAUNCH_ID} to the environment, to recognize what the process
+ * started.
  */
 public record ProcessSpec(
         ProcessOwner owner,

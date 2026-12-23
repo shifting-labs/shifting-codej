@@ -20,6 +20,7 @@ import org.junit.jupiter.api.condition.OS;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Optional;
 import java.util.OptionalLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -44,16 +45,95 @@ class TestProcessSessions
         Process child = new ProcessBuilder("/bin/sleep", "30").start();
         try {
             assertThat(ProcessSessions.running().get((int) child.pid())).isTrue();
-            assertThat(ProcessSessions.parentOf(child.pid())).hasValue(ProcessHandle.current().pid());
+            long own = ProcessSessions.birthOf(ProcessHandle.current().pid()).orElseThrow().id();
+            ProcessBirth birth = ProcessSessions.birthOf(child.pid()).orElseThrow();
+            assertThat(birth.parentId()).isEqualTo(own);
+            assertThat(birth.parentVersion()).isEqualTo(ProcessSessions.birthOf(ProcessHandle.current().pid()).orElseThrow().version());
+            assertThat(birth.id()).isGreaterThan(own);
             // The first process belongs to another user.
             assertThat(ProcessSessions.running().get(1)).isTrue();
-            assertThat(ProcessSessions.parentOf(1)).hasValue(0);
+            assertThat(ProcessSessions.birthOf(1).orElseThrow().parentId()).isZero();
         }
         finally {
             child.destroyForcibly().waitFor();
         }
         assertThat(ProcessSessions.running().get((int) child.pid())).isFalse();
-        assertThat(ProcessSessions.parentOf(child.pid())).isEmpty();
+        assertThat(ProcessSessions.birthOf(child.pid())).isEmpty();
+    }
+
+    /** macOS remembers the parent that exited. Linux does not, and leaves it to the mark. */
+    @Test
+    void stillKnowsWhoStartedAnOrphan()
+            throws Exception
+    {
+        Process parent = new ProcessBuilder("/bin/sh", "-c", "/bin/sleep 30 >/dev/null 2>&1 & echo $!; read value").start();
+        long child = Long.parseLong(parent.inputReader().readLine());
+        try {
+            ProcessBirth before = ProcessSessions.birthOf(child).orElseThrow();
+            assertThat(before.parentId()).isEqualTo(ProcessSessions.birthOf(parent.pid()).orElseThrow().id());
+            parent.destroyForcibly().waitFor();
+            assertThat(ProcessHandle.of(child).orElseThrow().parent()).isNotEqualTo(Optional.of(parent.toHandle()));
+
+            ProcessBirth after = ProcessSessions.birthOf(child).orElseThrow();
+            assertThat(after.id()).isEqualTo(before.id());
+            if (ProcessSessions.LINUX) {
+                assertThat(after.parentId()).isZero();
+            }
+            else {
+                // The kill can come before the child became sleep, which leaves only the version.
+                assertThat(after.parentId()).isIn(before.parentId(), 0L);
+                assertThat(after.parentVersion()).isEqualTo(before.parentVersion());
+            }
+        }
+        finally {
+            parent.destroyForcibly();
+            ProcessHandle.of(child).ifPresent(ProcessHandle::destroyForcibly);
+        }
+    }
+
+    @Test
+    void readsTheMarkOfALaunch()
+            throws Exception
+    {
+        ProcessBuilder builder = new ProcessBuilder(
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-cp", System.getProperty("java.class.path"), Waiting.class.getName(), ProcessSessions.LAUNCH_VARIABLE + "=argument");
+        builder.environment().put(ProcessSessions.LAUNCH_VARIABLE, "launch-1");
+        Process marked = builder.start();
+        builder.environment().remove(ProcessSessions.LAUNCH_VARIABLE);
+        Process unmarked = builder.start();
+        builder.environment().clear();
+        Process emptied = builder.start();
+        // Apple's own programs hide their environment.
+        Process hidden = new ProcessBuilder("/bin/sleep", "30").start();
+        try {
+            assertThat(marked.inputReader().readLine()).isEqualTo("ready");
+            assertThat(unmarked.inputReader().readLine()).isEqualTo("ready");
+            assertThat(emptied.inputReader().readLine()).isEqualTo("ready");
+            assertThat(ProcessSessions.carriesLaunch(marked.pid(), "launch-1")).isTrue();
+            assertThat(ProcessSessions.carriesLaunch(marked.pid(), "launch-2")).isFalse();
+            assertThat(ProcessSessions.carriesLaunch(marked.pid(), "argument")).isFalse();
+            assertThat(ProcessSessions.carriesLaunch(unmarked.pid(), "launch-1")).isFalse();
+            assertThat(ProcessSessions.mayHideLaunch(unmarked.pid())).isFalse();
+            assertThat(ProcessSessions.mayHideLaunch(emptied.pid())).isTrue();
+            assertThat(ProcessSessions.mayHideLaunch(hidden.pid())).isEqualTo(!ProcessSessions.LINUX);
+        }
+        finally {
+            marked.destroyForcibly();
+            unmarked.destroyForcibly();
+            emptied.destroyForcibly();
+            hidden.destroyForcibly();
+        }
+    }
+
+    static final class Waiting
+    {
+        public static void main(String[] args)
+                throws IOException
+        {
+            System.out.println("ready");
+            System.in.read();
+        }
     }
 
     @Test

@@ -72,8 +72,10 @@ import static java.util.Objects.requireNonNull;
  * <p>Every payload is spawned behind a gated launcher so a crash between the durable launch intent
  * and the operating-system process can never leave an unrecorded writer running. The launcher makes
  * the payload its own session leader for bounded cleanup across job-control process groups.
- * Observations retain known identities, including children seen leaving that session. This is
- * lifecycle ownership, not containment of code deliberately creating an unobserved new session.
+ * Observations retain known identities, including children seen leaving that session. A stop ends
+ * them until a look after the last one is gone finds no other, and is unverifiable while something
+ * that started meanwhile might be the launch's. This is lifecycle ownership, not containment of
+ * code deliberately creating an unobserved new session.
  */
 public final class DefaultProcessSupervisor
         implements ProcessSupervisor
@@ -91,6 +93,7 @@ public final class DefaultProcessSupervisor
     private static final Duration TREE_VERIFICATION_TIMEOUT = Duration.ofSeconds(2);
     private static final long MIN_DESCENDANT_PAUSE_MILLIS = 10;
     private static final long MAX_DESCENDANT_PAUSE_MILLIS = 100;
+    private static final long STOPPING_PAUSE_MILLIS = 2;
     private static final Optional<String> BOOT_SESSION_ID = readBootSessionId();
 
     private final LaunchMarkerStore store;
@@ -396,16 +399,16 @@ public final class DefaultProcessSupervisor
             return ProcessExit.TreeTermination.UNVERIFIABLE;
         }
         initial.orElseThrow().forEach(pid -> ProcessHandle.of(pid).ifPresent(ProcessHandle::destroy));
-        if (!await(() -> sessionMembers.apply(processSession).filter(List::isEmpty).isPresent(), grace, 50)) {
-            // A member spawned during the grace period is still owned work, so the forced pass
-            // uses current membership rather than the first snapshot.
-            sessionMembers.apply(processSession)
-                    .ifPresent(current -> current.forEach(pid -> ProcessHandle.of(pid).ifPresent(ProcessHandle::destroyForcibly)));
+        if (await(() -> sessionMembers.apply(processSession).filter(List::isEmpty).isPresent(), grace, 50)) {
+            return ProcessExit.TreeTermination.VERIFIED_STOPPED;
         }
-        return await(
-                () -> sessionMembers.apply(processSession).filter(List::isEmpty).isPresent(),
-                TREE_VERIFICATION_TIMEOUT,
-                50) ? ProcessExit.TreeTermination.VERIFIED_STOPPED : ProcessExit.TreeTermination.UNVERIFIABLE;
+        // A member can start another one until it is gone, and that one is still owned work, so
+        // every forced pass uses current membership.
+        return await(() -> {
+            Optional<List<Long>> current = sessionMembers.apply(processSession);
+            current.ifPresent(members -> members.forEach(pid -> ProcessHandle.of(pid).ifPresent(ProcessHandle::destroyForcibly)));
+            return current.filter(List::isEmpty).isPresent();
+        }, TREE_VERIFICATION_TIMEOUT, 50) ? ProcessExit.TreeTermination.VERIFIED_STOPPED : ProcessExit.TreeTermination.UNVERIFIABLE;
     }
 
     private ProcessExit.TreeTermination verifySessionEmpty(long processSession)
@@ -545,6 +548,14 @@ public final class DefaultProcessSupervisor
                 long group = ProcessSessions.sessionOf(identity.pid())
                         .orElseThrow(() -> new AgentUnavailableException("Unable to read the launcher process session"));
                 checkState(group == identity.pid(), "Gated launcher is not its own session leader");
+                // Read before the release: the payload keeps this process, and may exit at once.
+                DescendantSampler sampler = new DescendantSampler(
+                        identity.pid(),
+                        ProcessSessions::running,
+                        ProcessSessions::birthOf,
+                        ProcessSessions::sessionOf,
+                        pid -> ProcessSessions.carriesLaunch(pid, launchId()),
+                        ProcessSessions::mayHideLaunch);
                 recorded = prepared.gated(identity, info.command().orElse(LAUNCHER_SHELL), group);
                 store.write(recorded);
                 recorded = recorded.toBuilder().phase(LaunchPhase.RELEASE_PENDING).build();
@@ -555,7 +566,7 @@ public final class DefaultProcessSupervisor
                 launcher.getOutputStream().flush();
                 recorded = recorded.toBuilder().phase(LaunchPhase.RUNNING).build();
                 store.write(recorded);
-                return new DefaultManagedProcess(recorded, launcher, identity.pid(), group, spec, output);
+                return new DefaultManagedProcess(recorded, launcher, identity.pid(), group, sampler, spec, output);
             }
             catch (IOException | RuntimeException failure) {
                 abort(launcher, recorded, released);
@@ -620,6 +631,7 @@ public final class DefaultProcessSupervisor
                         .redirectErrorStream(false);
                 builder.environment().clear();
                 builder.environment().putAll(spec.environment());
+                builder.environment().put(ProcessSessions.LAUNCH_VARIABLE, launchId());
                 // Bootstrap JVM options must not load code before the durable gate exists.
                 ImmutableList.of("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS")
                         .forEach(builder.environment()::remove);
@@ -667,6 +679,7 @@ public final class DefaultProcessSupervisor
         private final Process launcher;
         private final long payloadPid;
         private final long processSession;
+        private final DescendantSampler sampler;
         private final ProcessSpec spec;
         private final ProcessOutputSink output;
         // Monotonic: a wall-clock step back would make the duration negative, and the exit could never be recorded.
@@ -675,6 +688,10 @@ public final class DefaultProcessSupervisor
         private final Object outputLock = new Object();
         private final Object terminationLock = new Object();
         private final Object markerLock = new Object();
+        /** Taken before {@link #markerLock}. A write holds only this one, so samples go on during it. */
+        private final Object saveLock = new Object();
+        /** What the marker file holds. */
+        private LaunchMarker saved;
         private final ExecutorService inputExecutor;
         private final BlockingQueue<OutputChunk> outputQueue = new LinkedBlockingQueue<>(OUTPUT_QUEUE_CAPACITY);
         private final CompletableFuture<ProcessExit> exit = new CompletableFuture<>();
@@ -695,12 +712,21 @@ public final class DefaultProcessSupervisor
         private final Thread outputDispatcher;
         private final Thread descendantObserver;
 
-        private DefaultManagedProcess(LaunchMarker marker, Process launcher, long payloadPid, long processSession, ProcessSpec spec, ProcessOutputSink output)
+        private DefaultManagedProcess(
+                LaunchMarker marker,
+                Process launcher,
+                long payloadPid,
+                long processSession,
+                DescendantSampler sampler,
+                ProcessSpec spec,
+                ProcessOutputSink output)
         {
             this.marker = marker;
+            this.saved = marker;
             this.launcher = launcher;
             this.payloadPid = payloadPid;
             this.processSession = processSession;
+            this.sampler = sampler;
             this.spec = spec;
             this.output = output;
             this.inputExecutor = Executors.newSingleThreadExecutor(Thread.ofVirtual().name("codej-process-stdin-" + payloadPid).factory());
@@ -744,8 +770,9 @@ public final class DefaultProcessSupervisor
             if (terminating.get() || marker.identity().map(ProcessIdentity::liveness).orElse(ProcessIdentity.Liveness.UNKNOWN) != ProcessIdentity.Liveness.MATCHES) {
                 return Optional.empty();
             }
-            sampleDescendants();
+            sampleNewProcesses();
             sampleSession();
+            saveDescendants();
             synchronized (markerLock) {
                 return marker.descendantTrackingIncomplete() ? Optional.empty() : marker.descendants();
             }
@@ -834,11 +861,14 @@ public final class DefaultProcessSupervisor
             // Serializing with input prevents a queued provider request from following the proof.
             // Publish it in memory only after fsync; a failed receipt must leave the strict path.
             synchronized (inputLock) {
-                synchronized (markerLock) {
+                synchronized (saveLock) {
                     if (!marker.workFinished()) {
                         LaunchMarker finished = marker.toBuilder().workFinished(true).build();
                         store.write(finished);
-                        marker = finished;
+                        saved = finished;
+                        synchronized (markerLock) {
+                            marker = marker.toBuilder().workFinished(true).build();
+                        }
                     }
                 }
             }
@@ -955,13 +985,12 @@ public final class DefaultProcessSupervisor
 
         private void observeDescendants()
         {
-            DescendantSampler sampler = new DescendantSampler(payloadPid, ProcessSessions::running, ProcessSessions::parentOf, ProcessSessions::sessionOf);
             long pause = MIN_DESCENDANT_PAUSE_MILLIS;
             while (observingDescendants.get()) {
                 // A tree that stopped changing is sampled less often, but never slower than MAX_DESCENDANT_PAUSE_MILLIS:
                 // a tool's shell can leave the session, start a process and exit at any time, and nothing links that
-                // process to this launch afterwards.
-                pause = sampleNewProcesses(sampler) ? MIN_DESCENDANT_PAUSE_MILLIS : Math.min(pause * 2, MAX_DESCENDANT_PAUSE_MILLIS);
+                // process to this launch when no sample saw the shell and the process hides its environment.
+                pause = sampleNewProcesses() ? MIN_DESCENDANT_PAUSE_MILLIS : Math.min(pause * 2, MAX_DESCENDANT_PAUSE_MILLIS);
                 if (!sleep(pause)) {
                     return;
                 }
@@ -969,29 +998,47 @@ public final class DefaultProcessSupervisor
         }
 
         /** Returns whether a descendant not seen before was recorded. */
-        private boolean sampleNewProcesses(DescendantSampler sampler)
+        private boolean sampleNewProcesses()
+        {
+            boolean found;
+            synchronized (sampler) {
+                try {
+                    found = sampler.sample(pid -> {
+                        Optional<ProcessHandle> process = ProcessHandle.of(pid);
+                        process.ifPresent(this::rememberDescendant);
+                        return process.isPresent();
+                    });
+                }
+                catch (RuntimeException failure) {
+                    markDescendantTrackingIncomplete("Unable to sample new processes: " + failure.getClass().getSimpleName());
+                    return false;
+                }
+            }
+            if (found) {
+                Thread.ofVirtual().name("codej-process-save-" + payloadPid).start(this::saveDescendants);
+            }
+            return found;
+        }
+
+        private void saveDescendants()
         {
             try {
-                return sampler.sample(pid -> {
-                    Optional<ProcessHandle> process = ProcessHandle.of(pid);
-                    process.ifPresent(this::rememberDescendant);
-                    return process.isPresent();
-                });
+                save();
             }
             catch (RuntimeException failure) {
-                markDescendantTrackingIncomplete("Unable to sample new processes: " + failure.getClass().getSimpleName());
-                return false;
+                markDescendantTrackingIncomplete("Unable to record descendants: " + failure.getClass().getSimpleName());
             }
         }
 
-        /** Records every descendant whose line of parents still reaches the payload. */
-        private void sampleDescendants()
+        /** Makes everything in the marker durable. */
+        private void save()
         {
-            try {
-                launcher.descendants().forEach(this::rememberDescendant);
-            }
-            catch (RuntimeException failure) {
-                markDescendantTrackingIncomplete("Unable to enumerate descendants: " + failure.getClass().getSimpleName());
+            synchronized (saveLock) {
+                LaunchMarker current = marker;
+                if (!current.equals(saved)) {
+                    store.write(current);
+                    saved = current;
+                }
             }
         }
 
@@ -1030,7 +1077,6 @@ public final class DefaultProcessSupervisor
                     return;
                 }
                 marker = marker.withDescendant(identity);
-                store.write(marker);
             }
         }
 
@@ -1042,15 +1088,26 @@ public final class DefaultProcessSupervisor
                 }
                 log.warn("Process launch {} for {}/{} has incomplete descendant tracking: {}", marker.launchId(), spec.owner().kind(), spec.owner().id(), detail);
                 marker = marker.toBuilder().descendantTrackingIncomplete(true).build();
-                store.write(marker);
+            }
+            try {
+                save();
+            }
+            catch (RuntimeException failure) {
+                // This process already treats the launch as unverifiable, and the exit must still be reported.
+                log.warn("Unable to record that process launch {} has incomplete descendant tracking: {}", launchId(), failure.getClass().getSimpleName());
             }
         }
 
         private void stopObservingDescendants()
         {
             observingDescendants.set(false);
+            join(descendantObserver);
+        }
+
+        private void join(Thread observer)
+        {
             try {
-                descendantObserver.join();
+                observer.join();
             }
             catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -1062,6 +1119,7 @@ public final class DefaultProcessSupervisor
         {
             stopObservingDescendants();
             sampleSession();
+            saveDescendants();
             CompletableFuture.allOf(stdoutDone, stderrDone).whenComplete((ignored, failure) -> {
                 try {
                     outputDispatcher.join();
@@ -1090,14 +1148,14 @@ public final class DefaultProcessSupervisor
         private ProcessExit record(ProcessExit result)
         {
             synchronized (markerLock) {
-                try {
-                    marker = marker.terminal(result);
-                    store.write(marker);
-                }
-                catch (RuntimeException ignored) {
-                    // The in-process result still stands; recovery treats a missing marker as
-                    // unverifiable, which is the conservative outcome.
-                }
+                marker = marker.terminal(result);
+            }
+            try {
+                save();
+            }
+            catch (RuntimeException ignored) {
+                // The in-process result still stands; recovery treats a missing marker as
+                // unverifiable, which is the conservative outcome.
             }
             return result;
         }
@@ -1110,14 +1168,43 @@ public final class DefaultProcessSupervisor
             if (!await(() -> sessionMembers.apply(processSession).filter(List::isEmpty).isPresent(), TREE_VERIFICATION_TIMEOUT, 50)) {
                 return ProcessExit.TreeTermination.UNVERIFIABLE;
             }
-            Optional<List<ProcessIdentity>> descendants = marker.descendants();
-            if ((!marker.workFinished() && marker.descendantTrackingIncomplete())
-                    || descendants.isEmpty()
-                    || !await(() -> descendants.orElseThrow().stream().allMatch(identity -> identity.liveness() == ProcessIdentity.Liveness.GONE), TREE_VERIFICATION_TIMEOUT, 50)) {
+            boolean gone = !ownershipGap()
+                    && await(() -> descendantsGone() && (marker.workFinished() || unexplained().isEmpty()), TREE_VERIFICATION_TIMEOUT, 50);
+            unexplained().ifPresent(process -> markDescendantTrackingIncomplete("Nothing shows who started process " + process.pid() + " during the stop"));
+            if (!gone || ownershipGap()) {
                 return ProcessExit.TreeTermination.UNVERIFIABLE;
             }
             verifiedStopped.set(true);
             return ProcessExit.TreeTermination.VERIFIED_STOPPED;
+        }
+
+        /** A gap in observation counts until the provider confirms that the work finished. */
+        private boolean ownershipGap()
+        {
+            return marker.descendantTrackingIncomplete() && !marker.workFinished();
+        }
+
+        private Optional<ProcessBirth> unexplained()
+        {
+            synchronized (sampler) {
+                return sampler.unexplained();
+            }
+        }
+
+        /**
+         * Whether every recorded descendant is gone, and none of them started another one first.
+         *
+         * <p>The payload must be gone too, or it could still start one.
+         */
+        private boolean descendantsGone()
+        {
+            LaunchMarker known = marker;
+            if (!known.descendants().filter(identities -> identities.stream().allMatch(identity -> identity.liveness() == ProcessIdentity.Liveness.GONE)).isPresent()) {
+                return false;
+            }
+            sampleNewProcesses();
+            // Another thread's sample may have been the one that found it.
+            return marker.descendantStartTokens().equals(known.descendantStartTokens());
         }
 
         private boolean sessionEmpty()
@@ -1140,25 +1227,58 @@ public final class DefaultProcessSupervisor
                 if (verifiedStopped.get()) {
                     return ProcessExit.TreeTermination.VERIFIED_STOPPED;
                 }
-                // Ending the payload breaks the line of parents, so a child that has just left the session is recorded first.
-                sampleDescendants();
-                sampleSession();
-                // A blocked stdin write owns inputLock; stop the readers before closing their pipe.
-                terminateSession(processSession, spec.cancellationGrace());
-                launcher.descendants().forEach(ProcessHandle::destroyForcibly);
-                stopObservingDescendants();
-                marker.descendants().ifPresent(identities -> terminateIdentities(identities, spec.cancellationGrace()));
-                launcher.destroyForcibly();
-                closeInput();
-                closeOutputStreams();
-                ProcessExit.TreeTermination termination = verifyTreeStopped();
-                ProcessExit terminal = exit.getNow(null);
-                if (termination == ProcessExit.TreeTermination.VERIFIED_STOPPED
-                        && terminal != null
-                        && terminal.treeTermination() != ProcessExit.TreeTermination.VERIFIED_STOPPED) {
-                    record(new ProcessExit(terminal.exitCode(), terminal.reason(), termination, terminal.duration(), terminal.stdoutTruncated(), terminal.stderrTruncated()));
+                // From here on, whatever the tree still starts must be seen before the process that started it is gone.
+                // The scans below take far too long for that, so samples go on beside them.
+                synchronized (sampler) {
+                    sampler.beginStop();
                 }
-                return termination;
+                sampleNewProcesses();
+                AtomicBoolean stopping = new AtomicBoolean(true);
+                Thread observer = Thread.ofVirtual().name("codej-process-stop-descendants-" + payloadPid).start(() -> {
+                    while (stopping.get() && sleep(STOPPING_PAUSE_MILLIS)) {
+                        sampleNewProcesses();
+                    }
+                });
+                try {
+                    return endTree();
+                }
+                finally {
+                    stopping.set(false);
+                    join(observer);
+                    // Nothing may still write the marker once the caller can acknowledge the launch.
+                    saveDescendants();
+                }
+            }
+        }
+
+        private ProcessExit.TreeTermination endTree()
+        {
+            sampleSession();
+            // A blocked stdin write owns inputLock; stop the readers before closing their pipe.
+            terminateSession(processSession, spec.cancellationGrace());
+            launcher.descendants().forEach(ProcessHandle::destroyForcibly);
+            launcher.destroyForcibly();
+            stopObservingDescendants();
+            terminateDescendants();
+            closeInput();
+            closeOutputStreams();
+            ProcessExit.TreeTermination termination = verifyTreeStopped();
+            ProcessExit terminal = exit.getNow(null);
+            if (termination == ProcessExit.TreeTermination.VERIFIED_STOPPED
+                    && terminal != null
+                    && terminal.treeTermination() != ProcessExit.TreeTermination.VERIFIED_STOPPED) {
+                record(new ProcessExit(terminal.exitCode(), terminal.reason(), termination, terminal.duration(), terminal.stdoutTruncated(), terminal.stderrTruncated()));
+            }
+            return termination;
+        }
+
+        /** Ends what left the session, until a look after the last one is gone finds no other. */
+        private void terminateDescendants()
+        {
+            Duration grace = spec.cancellationGrace();
+            long deadline = System.nanoTime() + grace.plus(TREE_VERIFICATION_TIMEOUT).toNanos();
+            while (!descendantsGone() && System.nanoTime() < deadline) {
+                marker.descendants().ifPresent(identities -> terminateIdentities(identities, grace));
             }
         }
 
