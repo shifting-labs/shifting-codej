@@ -2617,8 +2617,15 @@ class TestApiAgentDriver
     {
         FakeClient client = new FakeClient();
         PendingCall pending = new PendingCall(true);
-        client.script.add((request, sink) -> pending);
-        try (ApiAgentDriver driver = driver(client); AgentSession session = driver.open(context(Optional.empty(), List.of(), allow()), event -> {})) {
+        CountDownLatch submitted = new CountDownLatch(1);
+        client.script.add((request, sink) -> {
+            submitted.countDown();
+            return pending;
+        });
+        try (var engine = new ApiEngine(config(client).build(), connectorContext(), ApiSessionStore::open, ApiPromptAssembler.DEFAULT);
+                AgentSession session = engine.open(context(Optional.empty(), List.of(), allow()), event -> {})) {
+            // Deadlines share one thread. Held until the call is out, it cannot end the turn before there is a call to cancel.
+            engine.timer.submit(() -> submitted.await(10, TimeUnit.SECONDS));
             AgentTurnResult result = done(session.start(new AgentTurnCommand("deadline", "Wait", List.of(), Duration.ofMillis(30))));
             assertThat(result.state()).isEqualTo(AgentTurnResult.State.INTERRUPTED);
             assertThat(result.terminalReason()).contains("API turn deadline exceeded");
