@@ -123,7 +123,9 @@ final class ClaudeSandboxSettings
         // A hook sees agent_id on a child's tool call; the MCP request itself carries nothing that identifies the caller.
         Optional<Hooks> hooks = childGate.map(gate -> new Hooks(ImmutableList.of(new HookMatcher(childGateMatcher(),
                 ImmutableList.of(new CommandHook("command", "'" + gate.toString().replace("'", "'\\''") + "'"))))));
-        return objectMapper.writeValueAsString(new ClaudeSettings(false, new Permissions(deny.build().asList()), sandbox, autoMode, hooks));
+        // Claude Code tells its model to sign commits and pull requests, against the host's own rules; empty texts turn that off.
+        Attribution attribution = new Attribution("", "");
+        return objectMapper.writeValueAsString(new ClaudeSettings(false, attribution, new Permissions(deny.build().asList()), sandbox, autoMode, hooks));
     }
 
     /**
@@ -165,7 +167,15 @@ final class ClaudeSandboxSettings
     }
 
     @JsonInclude(NON_ABSENT)
-    private record ClaudeSettings(boolean autoMemoryEnabled, Permissions permissions, Sandbox sandbox, Optional<AutoMode> autoMode, Optional<Hooks> hooks) {}
+    private record ClaudeSettings(
+            boolean autoMemoryEnabled,
+            Attribution attribution,
+            Permissions permissions,
+            Sandbox sandbox,
+            Optional<AutoMode> autoMode,
+            Optional<Hooks> hooks) {}
+
+    private record Attribution(String commit, String pr) {}
 
     private record Permissions(List<String> deny) {}
 

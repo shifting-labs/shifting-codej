@@ -1048,6 +1048,7 @@ class TestPermissionBroker
                             String json = Files.readString(registration.settingsFile().orElseThrow());
                             JsonNode settings = objectMapper.readTree(json);
                             assertThat(settings.path("autoMemoryEnabled")).isEqualTo(objectMapper.valueToTree(false));
+                            assertThat(settings.path("attribution")).isEqualTo(objectMapper.valueToTree(ImmutableMap.of("commit", "", "pr", "")));
                             assertThat(json).doesNotContain("provider-secret", "github-secret");
                             boolean canRetryOutsideSandbox = access == SessionAccess.FULL
                                     && policy != AgentPermissionPolicy.CHERRY_PICK;
