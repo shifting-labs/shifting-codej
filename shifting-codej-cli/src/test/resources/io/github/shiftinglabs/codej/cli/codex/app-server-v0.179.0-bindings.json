@@ -2316,6 +2316,22 @@
       ]
     },
     {
+      "javaType": "ThreadDeleteParams",
+      "mode": "encode",
+      "sources": [
+        "v2#ThreadDeleteParams"
+      ],
+      "components": [
+        {
+          "javaName": "threadId",
+          "wireName": "threadId",
+          "required": true,
+          "nullable": false,
+          "sample": "value"
+        }
+      ]
+    },
+    {
       "javaType": "ThreadReadParams",
       "mode": "encode",
       "sources": [

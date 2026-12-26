@@ -315,6 +315,29 @@ class TestDriverAgent
     }
 
     @Test
+    void aDeletedConversationGoesWithTheTotalItsCostsCountedFrom()
+            throws Exception
+    {
+        Session session = agent.startSession(SessionOptions.in(checkout).build());
+        turnCost(session, 1, "0.30");
+        SessionRef ref = session.ref().orElseThrow();
+        session.close();
+        Path costs = state.resolve("costs");
+        assertThat(costs).isNotEmptyDirectory();
+
+        driver.deleteFailure = Optional.of(new AgentUnavailableException("Codex request failed: thread is running"));
+        assertThatThrownBy(() -> agent.deleteSession(ref)).isInstanceOf(AgentException.class).hasMessageContaining("thread is running");
+        assertThat(costs).isNotEmptyDirectory();
+
+        driver.deleteFailure = Optional.empty();
+        agent.deleteSession(ref);
+        assertThat(driver.deleted).containsExactly(driver.last().reference);
+        assertThat(costs).isEmptyDirectory();
+        assertThatThrownBy(() -> agent.deleteSession(new SessionRef("claude", "3:" + driver.last().reference.providerValue()))).isInstanceOf(IllegalArgumentException.class);
+        assertThat(driver.deleted).hasSize(1);
+    }
+
+    @Test
     void aTurnThatLeavesWorkRunningStopsItsProcessFirst()
             throws Exception
     {

@@ -284,6 +284,11 @@ final class ReadmeExamples
         return codex.resumeSession(SessionRef.parse(saved), SessionOptions.in(checkout).build());
     }
 
+    static void forget(Agent codex, String saved)
+    {
+        codex.deleteSession(SessionRef.parse(saved));
+    }
+
     // Chain turns without blocking
     static CompletionStage<Void> chain(Session session, Chat chat)
     {

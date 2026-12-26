@@ -26,6 +26,7 @@ import java.time.Duration;
 import java.time.Instant;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class TestClaudeHome
 {
@@ -76,6 +77,33 @@ class TestClaudeHome
             throws IOException
     {
         assertThat(ClaudeHome.pruneSessions(ClaudeHome.prepare(temporaryDirectory.resolve("claude-home")), Instant.now())).isZero();
+    }
+
+    @Test
+    void deletesOneConversationAndLeavesTheOthersOfItsFolder()
+            throws IOException
+    {
+        Path home = ClaudeHome.prepare(temporaryDirectory.resolve("claude-home"));
+        String session = "2fdeb731-9604-426c-aa51-e360e8578e19";
+        Path alone = transcript(home, "-work-alone", Instant.now());
+        Path shared = transcript(home, "-work-shared", Instant.now());
+        Path other = Files.writeString(shared.resolveSibling("60424c47-9604-426c-aa51-e360e8578e19.jsonl"), "{}\n");
+        Path child = Files.createDirectories(shared.resolveSibling(session).resolve("subagents")).resolve("agent-1.jsonl");
+        Files.writeString(child, "{}\n");
+        Path tasks = Files.createDirectories(home.resolve("tasks").resolve(session));
+        Files.writeString(tasks.resolve("1.json"), "{}");
+
+        ClaudeHome.deleteSession(home, session);
+
+        assertThat(alone.getParent()).doesNotExist();
+        assertThat(shared).doesNotExist();
+        assertThat(shared.resolveSibling(session)).doesNotExist();
+        assertThat(tasks).doesNotExist();
+        assertThat(other).exists();
+        // Gone already, or never written, is as good as deleted; a name that is no id reaches no file.
+        ClaudeHome.deleteSession(home, session);
+        assertThatThrownBy(() -> ClaudeHome.deleteSession(home, "../-work-shared")).isInstanceOf(IllegalArgumentException.class);
+        assertThat(other).exists();
     }
 
     private static Path transcript(Path home, String workingPath, Instant writtenAt)

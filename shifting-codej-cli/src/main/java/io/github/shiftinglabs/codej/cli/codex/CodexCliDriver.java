@@ -537,6 +537,21 @@ public final class CodexCliDriver
         }
     }
 
+    @Override
+    public void deleteSession(AgentSessionRef reference)
+    {
+        // Codex also keeps threads in its own databases, so deleting the rollout file alone would leave some of the text.
+        try (CodexAppServerClient client = appServerClient("codex-delete", codexHome, CodexLaunchProfile.ChildProfile.NONE)) {
+            client.start();
+            client.request("thread/delete", new CodexProtocol.ThreadDeleteParams(reference.providerValue()), CodexProtocol.EmptyResponse.class, REQUEST_TIMEOUT);
+        }
+        catch (CodexAppServerClient.RequestRefused refused) {
+            if (!refused.getMessage().contains("no rollout found")) {
+                throw refused;
+            }
+        }
+    }
+
     /** An app-server that declares the servers as a session would, for status and sign-in; it starts no thread. */
     private CodexAppServerClient mcpClient(List<McpServer> servers)
     {
@@ -1218,6 +1233,13 @@ public final class CodexCliDriver
         public AgentSessionRef reference()
         {
             return reference;
+        }
+
+        @Override
+        public boolean resumable()
+        {
+            // A text-only thread is ephemeral, so Codex never saves it.
+            return !context.textOnly();
         }
 
         @Override

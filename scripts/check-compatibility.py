@@ -123,6 +123,9 @@ ADDITIVE_API_MEMBERS = {
         "    descriptor: (Lio/github/shiftinglabs/codej/McpServer;)Lio/github/shiftinglabs/codej/McpSignIn;\n\n",
         f"  public default void mcpSignOut({CODEJ}.McpServer);\n"
         "    descriptor: (Lio/github/shiftinglabs/codej/McpServer;)V\n\n",
+        # 0.179.0-4 deletes one saved conversation on request.
+        f"  public default void deleteSession({CODEJ}.SessionRef);\n"
+        "    descriptor: (Lio/github/shiftinglabs/codej/SessionRef;)V\n\n",
         f"  public {CODEJ}.SessionOptions(java.nio.file.Path, {CODEJ}.Access, boolean, java.util.Optional<java.lang.String>, "
         "java.util.Optional<java.lang.String>, java.util.Optional<java.lang.String>, "
         f"java.util.List<{CODEJ}.Tool>, {CODEJ}.ApprovalHandler, java.time.Duration, java.util.Optional<{CODEJ}.QuestionHandler>, "
@@ -151,6 +154,9 @@ ADDITIVE_API_MEMBERS = {
         "    descriptor: (Ljava/lang/String;Ljava/util/List;)Lio/github/shiftinglabs/codej/SessionOptions$Builder;\n\n",
     ),
     "legacy-driver-spi": (
+        # 0.179.0-4: drivers may delete one saved session.
+        f"\n  public default void deleteSession({CODEJ}.cli.driver.AgentSessionRef);\n"
+        "    descriptor: (Lio/github/shiftinglabs/codej/cli/driver/AgentSessionRef;)V\n",
         # 0.174.0-2: drivers may report MCP status and sign-ins, and a session context carries its MCP servers.
         f"\n  public default java.util.List<{CODEJ}.McpServerStatus> mcpStatus(java.util.List<{CODEJ}.McpServer>);\n"
         "    descriptor: (Ljava/util/List;)Ljava/util/List;\n\n"

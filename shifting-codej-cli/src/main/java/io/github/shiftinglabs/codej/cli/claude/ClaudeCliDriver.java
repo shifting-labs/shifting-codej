@@ -301,6 +301,17 @@ public final class ClaudeCliDriver
         mcpControl().signOut(server);
     }
 
+    @Override
+    public void deleteSession(AgentSessionRef reference)
+    {
+        try {
+            ClaudeHome.deleteSession(claudeHome, reference.providerValue());
+        }
+        catch (IOException failure) {
+            throw new AgentUnavailableException("Claude's saved conversation could not be deleted", failure);
+        }
+    }
+
     private ClaudeMcpControl mcpControl()
     {
         return new ClaudeMcpControl(supervisor, executable, GitCliEnvironment.withoutCredentials(environment), objectMapper);

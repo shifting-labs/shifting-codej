@@ -1380,6 +1380,14 @@ final class CodexProtocol
         }
     }
 
+    record ThreadDeleteParams(String threadId)
+    {
+        ThreadDeleteParams
+        {
+            checkIdentifier(threadId, "threadId");
+        }
+    }
+
     record ThreadReadParams(
             String threadId,
             @JsonInclude(JsonInclude.Include.NON_ABSENT)

@@ -81,6 +81,20 @@ public interface Agent
     Session resumeSession(SessionRef ref, SessionOptions options);
 
     /**
+     * Deletes a saved conversation and those of its subagents from the agent's own files, so it can no longer be resumed. Close its
+     * session first. A conversation that is already gone counts as deleted. Blocks while the CLI answers. Supported by Claude CLI and
+     * Codex.
+     *
+     * @param ref the saved conversation
+     * @throws IllegalArgumentException when {@code ref} belongs to another provider
+     * @throws AgentException when the agent cannot delete conversations or could not delete this one
+     */
+    default void deleteSession(SessionRef ref)
+    {
+        throw new AgentException("This agent cannot delete a saved conversation");
+    }
+
+    /**
      * Connects to each server the way a session would, without a session or any model request, and reports what the agent found.
      * Claude CLI and Codex start a short helper process, and the direct API engine connects itself; an agent that cannot check a server reports {@link
      * McpServerStatus.State#UNKNOWN}. Blocks for a few seconds.

@@ -109,6 +109,12 @@ final class ClaudeConnectorDriver
     }
 
     @Override
+    public void deleteSession(AgentSessionRef reference)
+    {
+        driver.deleteSession(reference);
+    }
+
+    @Override
     public List<McpServerStatus> mcpStatus(List<McpServer> servers)
     {
         return driver.mcpStatus(servers);

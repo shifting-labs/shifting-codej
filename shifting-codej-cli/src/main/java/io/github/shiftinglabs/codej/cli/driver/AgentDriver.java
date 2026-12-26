@@ -121,6 +121,12 @@ public interface AgentDriver
      */
     AgentSession open(AgentSessionContext context, AgentEventSink events);
 
+    /** Deletes a saved session and those of its subagents from the provider's own files; one that is already gone counts as deleted. */
+    default void deleteSession(AgentSessionRef reference)
+    {
+        throw new AgentUnavailableException(label() + " cannot delete a saved conversation");
+    }
+
     /**
      * Connects to each server the way a session would and reports what the provider found; a provider that cannot check reports unknown.
      */

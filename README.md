@@ -551,7 +551,8 @@ Agent claude = Claude.builder()
   in memory, so Codex's environment, its home and the
   commands the agent runs never see it.
 - Codex and Claude Code keep every conversation's transcript forever. `keepSessionsFor(age)` has the agent delete
-  the ones unused for longer, while it runs; a deleted conversation can't be resumed.
+  the ones unused for longer, while it runs; a deleted conversation can't be resumed. To delete one at once, with its
+  subagents', close its session and call `deleteSession(ref)`. Antigravity and the direct APIs can't delete one.
 - On Claude, `runOutsideSandbox` and `allowUnixSocket` apply only to sessions that may use the
   network. `autoModeRules` turns on Claude's own reviewer, which checks the agent's actions before
   they run; `reviewSandboxedCommands()` has it check sandboxed commands too.

@@ -55,6 +55,8 @@ final class FakeDriver
     /** Whether a finished turn leaves its session able to take the next one. */
     volatile boolean retains;
     volatile Optional<RuntimeException> openFailure = Optional.empty();
+    final List<AgentSessionRef> deleted = new CopyOnWriteArrayList<>();
+    volatile Optional<RuntimeException> deleteFailure = Optional.empty();
     /** What a session's reference throws, as a driver that started its process but lost its conversation id. */
     volatile Optional<RuntimeException> referenceFailure = Optional.empty();
     /** Whether a session's process cannot be shown to have stopped. */
@@ -99,6 +101,15 @@ final class FakeDriver
             throw failure;
         });
         return quota;
+    }
+
+    @Override
+    public void deleteSession(AgentSessionRef reference)
+    {
+        deleteFailure.ifPresent(failure -> {
+            throw failure;
+        });
+        deleted.add(reference);
     }
 
     @Override

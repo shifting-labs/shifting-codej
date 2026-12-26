@@ -33,6 +33,7 @@ import io.github.shiftinglabs.codej.cli.driver.AgentCapabilities;
 import io.github.shiftinglabs.codej.cli.driver.AgentDriver;
 import io.github.shiftinglabs.codej.cli.driver.AgentPermissionScope;
 import io.github.shiftinglabs.codej.cli.driver.AgentProviderStatus;
+import io.github.shiftinglabs.codej.cli.driver.AgentSessionRef;
 import io.github.shiftinglabs.codej.cli.driver.ProviderModel;
 import io.github.shiftinglabs.codej.cli.driver.ProviderQuotaSnapshot;
 import io.github.shiftinglabs.codej.cli.mcp.PermissionBroker;
@@ -318,6 +319,20 @@ public final class DriverAgent
         requireNonNull(options, "options is null");
         requireChecked();
         return remember(DriverSession.start(this, options, Optional.of(DriverSession.reference(driver.id(), provider, requireNonNull(ref, "ref is null")))));
+    }
+
+    @Override
+    public void deleteSession(SessionRef ref)
+    {
+        AgentSessionRef saved = DriverSession.reference(driver.id(), provider, requireNonNull(ref, "ref is null"));
+        requireAvailable();
+        try {
+            driver.deleteSession(saved);
+        }
+        catch (RuntimeException failure) {
+            throw DriverSession.agentException(failure);
+        }
+        state.costs().forget(saved.providerValue());
     }
 
     @Override

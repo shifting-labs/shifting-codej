@@ -118,6 +118,16 @@ public final class CodexConnectorDriver
     }
 
     @Override
+    public void deleteSession(AgentSessionRef reference)
+    {
+        requireAvailable();
+        call(() -> {
+            delegate.deleteSession(reference);
+            return null;
+        });
+    }
+
+    @Override
     public List<McpServerStatus> mcpStatus(List<McpServer> servers)
     {
         requireAvailable();

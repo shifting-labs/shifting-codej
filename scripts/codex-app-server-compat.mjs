@@ -381,6 +381,9 @@ const referenceRecordBindings = [
   recordBinding("TurnThread", "decode", [schemaSource("v2", "Thread")], [
     component("id"),
   ]),
+  recordBinding("ThreadDeleteParams", "encode", [schemaSource("v2", "ThreadDeleteParams")], [
+    component("threadId"),
+  ]),
   recordBinding("ThreadReadParams", "encode", [
     schemaSource("v2", "ThreadReadParams"),
   ], [component("threadId"), component("includeTurns")]),
@@ -708,6 +711,7 @@ const stableMethods = [
   "turn/start",
   "thread/read",
   "thread/resume",
+  "thread/delete",
 ];
 
 const modernApprovalMethods = [

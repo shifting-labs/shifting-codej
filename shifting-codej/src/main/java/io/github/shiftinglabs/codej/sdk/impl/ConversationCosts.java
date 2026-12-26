@@ -50,15 +50,32 @@ final class ConversationCosts
      * @return what the total grew by since the conversation's previous report; empty when it fell, as when the provider began
      *         counting again, or when the previous report could not be read
      */
-    // ponytail: one small file per conversation, never pruned; prune with the provider's own transcripts if the folder ever grows large.
+    // ponytail: one small file per conversation, gone only when the conversation is deleted by name; prune with the provider's own
+    // transcripts if the folder ever grows large.
     synchronized Optional<BigDecimal> turnCost(String conversation, BigDecimal total)
     {
-        Path file = folder.resolve(Hashing.sha256().hashString(conversation, UTF_8).toString());
+        Path file = file(conversation);
         Optional<BigDecimal> before = read(file);
         write(file, total);
         return before.map(total::subtract)
                 .filter(grown -> grown.compareTo(ROUNDING.negate()) >= 0)
                 .map(grown -> grown.max(BigDecimal.ZERO));
+    }
+
+    /** Drops the total of a conversation that no longer exists. */
+    synchronized void forget(String conversation)
+    {
+        try {
+            Files.deleteIfExists(file(conversation));
+        }
+        catch (IOException failure) {
+            log.log(System.Logger.Level.WARNING, "Could not delete a deleted conversation's cost total", failure);
+        }
+    }
+
+    private Path file(String conversation)
+    {
+        return folder.resolve(Hashing.sha256().hashString(conversation, UTF_8).toString());
     }
 
     private static Optional<BigDecimal> read(Path file)

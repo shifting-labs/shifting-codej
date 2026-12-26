@@ -351,6 +351,7 @@ class TestCodexCliDriver
             assertThat(argv).noneMatch(argument -> argument.contains("codej_list_tools"));
             JsonNode thread = supervisor.server().threadRequests.getFirst();
             assertThat(thread.path("ephemeral").asBoolean()).isFalse();
+            assertThat(session.resumable()).isTrue();
             assertThat(thread.path("sandbox").asText()).isEqualTo("read-only");
             assertThat(thread.path("approvalPolicy").asText()).isEqualTo("never");
             RunningTurn turn = session.start(command("what is waiting on me?"));
@@ -915,6 +916,7 @@ class TestCodexCliDriver
         assertThat(thread.path("config").path("web_search").asText()).isEqualTo("disabled");
         assertThat(thread.path("config").has("auto_review")).isFalse();
         assertThat(thread.path("ephemeral").asBoolean()).isTrue();
+        assertThat(session.resumable()).isFalse();
         assertThat(thread.path("config").path("features").path("multi_agent").asBoolean()).isFalse();
         assertThat(thread.path("config").path("features").path("multi_agent_v2").asBoolean()).isFalse();
         assertThat(supervisor.serverArgv.getFirst()).containsSequence("--disable", "shell_tool");
@@ -1695,6 +1697,23 @@ class TestCodexCliDriver
                 Optional.of("secret"), Optional.empty(), ImmutableList.of())))
                 .isInstanceOf(AgentUnavailableException.class).hasMessage("Codex cannot sign in to docs with a client secret");
         assertThat(supervisor.serverArgv).hasSize(launched);
+    }
+
+    @Test
+    void deletesASavedThreadWithoutStartingOneAndTakesAMissingOneAsDeleted()
+    {
+        CodexCliDriver driver = driver(supervisor);
+        AgentSessionRef saved = new AgentSessionRef(AgentLaneId.CODEX_CLI, 1, "thread-1");
+
+        driver.deleteSession(saved);
+        assertThat(supervisor.server().deletedThreads).containsExactly("thread-1");
+        assertThat(supervisor.server().threadRequests).isEmpty();
+
+        supervisor.threadDeleteRefusal = "no rollout found for thread id thread-1";
+        driver.deleteSession(saved);
+
+        supervisor.threadDeleteRefusal = "thread is running";
+        assertThatThrownBy(() -> driver.deleteSession(saved)).isInstanceOf(AgentUnavailableException.class).hasMessageContaining("thread is running");
     }
 
     @Test
@@ -4731,6 +4750,7 @@ class TestCodexCliDriver
         private volatile String configLayers;
         private volatile String configBody = "{}";
         private volatile String mcpStatuses;
+        private volatile String threadDeleteRefusal;
         private volatile String skills = "[]";
         private volatile String backgroundTerminals = "{\"data\":[],\"nextCursor\":null}";
         // Keeps a terminated command listed, as one that survives its stop request would be.
@@ -5042,6 +5062,7 @@ class TestCodexCliDriver
                     () -> configLayers,
                     () -> launchedEndpoint(spec.argv()).map(url -> configBody.replace(MCP_ENDPOINT, url)).orElse(configBody),
                     () -> mcpStatuses,
+                    () -> threadDeleteRefusal,
                     () -> skills,
                     () -> backgroundTerminals,
                     this::terminateBackgroundTerminals,
@@ -5116,11 +5137,13 @@ class TestCodexCliDriver
         private final Supplier<String> configLayers;
         private final Supplier<String> configBody;
         private final Supplier<String> mcpStatuses;
+        private final Supplier<String> threadDeleteRefusal;
         private final Supplier<String> skills;
         private final Supplier<String> backgroundTerminals;
         private final List<String> turnSettings = new CopyOnWriteArrayList<>();
         private final List<String> turnInputs = new CopyOnWriteArrayList<>();
         private final List<JsonNode> threadRequests = new CopyOnWriteArrayList<>();
+        private final List<String> deletedThreads = new CopyOnWriteArrayList<>();
         private final List<JsonNode> loginRequests = new CopyOnWriteArrayList<>();
         private final List<JsonNode> turnRequests = new CopyOnWriteArrayList<>();
         private final List<String> steerRequests = new CopyOnWriteArrayList<>();
@@ -5170,6 +5193,7 @@ class TestCodexCliDriver
                 Supplier<String> configLayers,
                 Supplier<String> configBody,
                 Supplier<String> mcpStatuses,
+                Supplier<String> threadDeleteRefusal,
                 Supplier<String> skills,
                 Supplier<String> backgroundTerminals,
                 Runnable clearBackgroundTerminals,
@@ -5189,6 +5213,7 @@ class TestCodexCliDriver
             this.configLayers = configLayers;
             this.configBody = configBody;
             this.mcpStatuses = mcpStatuses;
+            this.threadDeleteRefusal = threadDeleteRefusal;
             this.skills = skills;
             this.backgroundTerminals = backgroundTerminals;
             this.clearBackgroundTerminals = clearBackgroundTerminals;
@@ -5538,6 +5563,15 @@ class TestCodexCliDriver
                     emitUsage("thread-1", "earlier-turn", EARLIER_USAGE, EARLIER_USAGE);
                 }
                 case "thread/unsubscribe" -> respond(id, "{\"status\":\"unsubscribed\"}");
+                case "thread/delete" -> {
+                    deletedThreads.add(message.path("params").path("threadId").asText());
+                    if (threadDeleteRefusal.get() == null) {
+                        respond(id, "{}");
+                    }
+                    else {
+                        emit("{\"id\":" + id + ",\"error\":{\"code\":-32600,\"message\":\"" + threadDeleteRefusal.get() + "\"}}");
+                    }
+                }
                 case "turn/start" -> {
                     turnRequests.add(message.path("params").deepCopy());
                     turnSettings.add(message.path("params").path("model").asText("none") + "/" + message.path("params").path("effort").asText("none"));

@@ -13,14 +13,22 @@
  */
 package io.github.shiftinglabs.codej.cli.claude;
 
+import com.google.common.collect.ImmutableList;
+import com.google.common.io.MoreFiles;
+import com.google.common.io.RecursiveDeleteOption;
 import io.github.shiftinglabs.codej.cli.ProviderSessions;
 
 import java.io.IOException;
+import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+import java.util.stream.Stream;
 
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static java.util.Objects.requireNonNull;
 
 /**
@@ -40,6 +48,8 @@ public final class ClaudeHome
     /** Claude writes one session transcript directory per working path under {@code projects}. */
     private static final String PROJECTS = "projects";
     private static final int PATH_DEPTH = 1;
+    /** Where else Claude keeps a folder for each conversation: its task list, its copies of files it edited, and its environment. */
+    private static final List<String> PER_SESSION = ImmutableList.of("tasks", "file-history", "session-env");
 
     private ClaudeHome() {}
 
@@ -79,5 +89,50 @@ public final class ClaudeHome
     {
         requireNonNull(home, "home is null");
         return ProviderSessions.prune(home.resolve(PROJECTS), PATH_DEPTH, deleteBefore);
+    }
+
+    /**
+     * Deletes one conversation: its transcript, its subagents' and long tool results, and what Claude keeps for it elsewhere in the home.
+     *
+     * @param home the Claude home that holds it
+     * @param sessionId the conversation; one that is already gone is left at that
+     * @throws IllegalArgumentException when {@code sessionId} is not one of Claude's
+     * @throws IOException when the home cannot be read or a file cannot be deleted
+     */
+    static void deleteSession(Path home, String sessionId)
+            throws IOException
+    {
+        // Claude's ids are UUIDs, and nothing else may name a path here.
+        String id = UUID.fromString(sessionId).toString();
+        for (String kept : PER_SESSION) {
+            deleteTree(home.resolve(kept).resolve(id));
+        }
+        Path projects = home.resolve(PROJECTS);
+        if (Files.notExists(projects)) {
+            return;
+        }
+        List<Path> folders;
+        try (Stream<Path> found = Files.list(projects)) {
+            folders = found.filter(folder -> Files.isDirectory(folder, NOFOLLOW_LINKS)).toList();
+        }
+        for (Path folder : folders) {
+            deleteTree(folder.resolve(id));
+            if (Files.deleteIfExists(folder.resolve(id + ".jsonl"))) {
+                try {
+                    Files.delete(folder);
+                }
+                catch (DirectoryNotEmptyException othersToo) {
+                    // Other conversations ran in the same folder.
+                }
+            }
+        }
+    }
+
+    private static void deleteTree(Path tree)
+            throws IOException
+    {
+        if (Files.exists(tree, NOFOLLOW_LINKS)) {
+            MoreFiles.deleteRecursively(tree, RecursiveDeleteOption.ALLOW_INSECURE);
+        }
     }
 }
