@@ -1490,6 +1490,52 @@ class TestClaudeCliDriver
     }
 
     @Test
+    void sendsImagesInTheMessageAndNamesOtherFiles()
+            throws Exception
+    {
+        Path image = Files.write(Files.createDirectories(runtimeDirectory().resolve("blobs")).resolve("screen.png"), new byte[] {1, 2, 3});
+        Path log = Files.writeString(runtimeDirectory().resolve("blobs/ci.log"), "failure");
+        List<AgentAttachment> attachments = ImmutableList.of(new AgentAttachment("screen.png", "image/png", image), new AgentAttachment("ci.log", "text/plain", log));
+
+        // This release takes no steering, and a session without tools could not open a file: the image reaches both.
+        try (ClaudeCliDriver driver = driver(supervisor);
+                AgentSession session = driver.open(context(Optional.empty(), AgentPermissionPolicy.AUTO, Optional.empty(), Optional.empty(), SessionAccess.TEXT_ONLY), ignored -> {})) {
+            assertThat(driver.probe().capabilities().attachmentMediaTypes()).contains("image/png", "image/jpeg", "image/gif");
+            session.start(command("What is wrong?", attachments));
+
+            ScriptedTurn process = supervisor.turns.getLast();
+            assertThat(process.spec.argv()).containsSequence("--input-format", "stream-json");
+            assertThat(process.inputClosed).isTrue();
+            JsonNode content = process.inputs.getFirst().at("/message/content");
+            assertThat(content).hasSize(2);
+            assertThat(content.get(0).path("type").asText()).isEqualTo("image");
+            assertThat(content.at("/0/source/media_type").asText()).isEqualTo("image/png");
+            assertThat(content.at("/0/source/data").binaryValue()).containsExactly(1, 2, 3);
+            assertThat(content.at("/1/text").asText()).contains("What is wrong?", log.toRealPath().toString()).doesNotContain("screen.png");
+            process.cancel();
+        }
+    }
+
+    @Test
+    void steersClaudeWithAnImage()
+            throws Exception
+    {
+        supervisor.versionOutput = "2.1.295 (Claude Code)";
+        Path image = Files.write(Files.createDirectories(runtimeDirectory().resolve("blobs")).resolve("screen.png"), new byte[] {1, 2, 3});
+        try (ClaudeCliDriver driver = driver(supervisor);
+                AgentSession session = driver.open(context(Optional.empty()), ignored -> {})) {
+            driver.probe();
+            RunningTurn turn = session.start(command("Review the change"));
+            turn.steer(new AgentTurnInput("Like this", ImmutableList.of(new AgentAttachment("screen.png", "image/png", image))));
+
+            ScriptedTurn process = supervisor.turns.getLast();
+            assertThat(process.inputs.getLast().at("/message/content/0/source/data").binaryValue()).containsExactly(1, 2, 3);
+            assertThat(process.inputs.getLast().at("/message/content/1/text").asText()).isEqualTo("Like this\n");
+            process.cancel();
+        }
+    }
+
+    @Test
     void leavesSteeringUnavailableWithoutTheVerifiedClaudeProtocol()
     {
         try (ClaudeCliDriver driver = driver(supervisor)) {

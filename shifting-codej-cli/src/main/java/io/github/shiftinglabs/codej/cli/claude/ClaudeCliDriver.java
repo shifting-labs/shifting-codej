@@ -97,6 +97,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.collect.ImmutableList.toImmutableList;
 import static io.github.shiftinglabs.codej.cli.process.ProviderCli.failureMessage;
 import static java.util.Objects.requireNonNull;
 import static java.util.stream.Collectors.joining;
@@ -129,6 +130,7 @@ public final class ClaudeCliDriver
     private static final int MAX_DIAGNOSTIC_LINE_BYTES = 16 * 1024;
     // Auto-mode defaults include the native policy, which exceeds 32 KiB on supported releases.
     private static final int MAX_PROBE_OUTPUT_BYTES = 256 * 1024;
+    private static final Set<String> IMAGE_TYPES = ImmutableSet.of("image/png", "image/jpeg", "image/gif");
     private static final Set<String> REQUIRED_FLAGS = ImmutableSet.of(
             "--add-dir",
             "--allowedTools",
@@ -364,7 +366,7 @@ public final class ClaudeCliDriver
                 support.forwardSubagentText(),
                 support.steering(),
                 ImmutableSet.copyOf(AgentPermissionPolicy.values()),
-                ImmutableSet.of("text/plain", "text/plain; charset=utf-8"));
+                ImmutableSet.<String>builder().addAll(IMAGE_TYPES).add("text/plain", "text/plain; charset=utf-8").build());
     }
 
     @Override
@@ -515,13 +517,13 @@ public final class ClaudeCliDriver
             String sessionId,
             boolean resume,
             List<AgentAttachment> attachments,
-            boolean streamingInput,
+            boolean jsonInput,
             boolean asksUser)
     {
         ImmutableList.Builder<String> argv = ImmutableList.builder();
         ImmutableList.Builder<String> allowedTools = ImmutableList.builder();
         argv.add(executable, "--print", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--include-hook-events");
-        if (streamingInput) {
+        if (jsonInput) {
             argv.add("--input-format", "stream-json");
         }
         if (support.forwardSubagentText()) {
@@ -554,15 +556,16 @@ public final class ClaudeCliDriver
             // A tools-only session starts no children at all: one would inherit its root-only tools.
             argv.add("--disallowedTools", "Agent,Task,Skill,Workflow,SendMessage");
         }
-        if (!attachments.isEmpty()) {
+        List<AgentAttachment> files = files(attachments);
+        if (!files.isEmpty()) {
             argv.add("--add-dir");
-            attachments.stream()
+            files.stream()
                     .map(AgentAttachment::path)
                     .map(Path::getParent)
                     .distinct()
                     .map(Path::toString)
                     .forEach(argv::add);
-            allowedTools.addAll(attachments.stream()
+            allowedTools.addAll(files.stream()
                     .map(AgentAttachment::path)
                     .map(ClaudeCliDriver::absoluteReadRule)
                     .iterator());
@@ -1003,6 +1006,12 @@ public final class ClaudeCliDriver
             // Another task may have made a branch since the last turn; the sandbox settings name what exists now.
             session.registration.refreshSettings().run();
             List<AgentAttachment> attachments = attachments(session.context, command.attachments());
+            // Only a JSON message can hold an image; a turn that takes no further input closes its own right after it.
+            boolean jsonInput = streamingInput || attachments.stream().anyMatch(ClaudeCliDriver::isImage);
+            String inputId = UUID.randomUUID().toString();
+            // Read before the process starts, so a missing image leaves none behind.
+            ByteBuffer prompt = jsonInput ? streamInput(inputId, command.message(), attachments, "next")
+                    : StandardCharsets.UTF_8.encode(prompt(command.message(), attachments));
             ProcessSpec spec = processSpec(
                     new ProcessOwner(ownerKind(session.context), session.context.restricted() && session.context.access() != SessionAccess.REVIEW_READ_ONLY ? session.context.taskId() : command.turnId()),
                     argv(
@@ -1014,7 +1023,7 @@ public final class ClaudeCliDriver
                             session.reference.providerValue(),
                             resume,
                             attachments,
-                            streamingInput,
+                            jsonInput,
                             session.context.asksUser()),
                     // Claude offers newer models its task tools only on request. Its task list follows the session, which a
                     // resumed turn shares with earlier ones; a list of this process's own lets the mapper see every task.
@@ -1035,9 +1044,6 @@ public final class ClaudeCliDriver
                 started.cancel();
             }
             started.exit().whenComplete(this::processExited);
-            String inputId = UUID.randomUUID().toString();
-            String text = prompt(command.message(), attachments);
-            ByteBuffer prompt = streamingInput ? streamInput(inputId, text, "next") : StandardCharsets.UTF_8.encode(text);
             if (streamingInput) {
                 synchronized (inputLock) {
                     pendingInputs.put(inputId, new CompletableFuture<>());
@@ -1063,11 +1069,17 @@ public final class ClaudeCliDriver
             }
         }
 
-        private ByteBuffer streamInput(String id, String text, String priority)
+        private ByteBuffer streamInput(String id, String text, List<AgentAttachment> attachments, String priority)
         {
             var message = objectMapper.createObjectNode();
             message.put("type", "user").put("uuid", id).put("session_id", session.reference.providerValue()).put("priority", priority).putNull("parent_tool_use_id");
-            message.putObject("message").put("role", "user").putArray("content").addObject().put("type", "text").put("text", text);
+            var content = message.putObject("message").put("role", "user").putArray("content");
+            for (AgentAttachment image : attachments) {
+                if (isImage(image)) {
+                    content.addObject().put("type", "image").putObject("source").put("type", "base64").put("media_type", image.mediaType()).put("data", bytes(image));
+                }
+            }
+            content.addObject().put("type", "text").put("text", prompt(text, attachments));
             return StandardCharsets.UTF_8.encode(message + "\n");
         }
 
@@ -1076,7 +1088,7 @@ public final class ClaudeCliDriver
         {
             requireNonNull(input, "input is null");
             String id = UUID.randomUUID().toString();
-            ByteBuffer message = streamInput(id, prompt(input.message(), attachments(session.context, input.attachments())), "now");
+            ByteBuffer message = streamInput(id, input.message(), attachments(session.context, input.attachments()), "now");
             CompletableFuture<Void> receipt = new CompletableFuture<>();
             synchronized (inputLock) {
                 if (!streamingInput || inputClosed || completion.isDone() || cancelled.get()) {
@@ -1593,7 +1605,7 @@ public final class ClaudeCliDriver
             ImmutableList.Builder<AgentAttachment> attachments = ImmutableList.builder();
             for (AgentAttachment attachment : requested) {
                 String mediaType = attachment.mediaType().toLowerCase(Locale.ROOT);
-                if (!mediaType.equals("text/plain") && !mediaType.startsWith("text/plain;")) {
+                if (!IMAGE_TYPES.contains(mediaType) && !mediaType.equals("text/plain") && !mediaType.startsWith("text/plain;")) {
                     throw new AgentUnavailableException("Claude does not support attachment type " + attachment.mediaType());
                 }
                 Path path = attachment.path().toRealPath();
@@ -1604,7 +1616,7 @@ public final class ClaudeCliDriver
                         || path.toString().contains("\n") || path.toString().contains("\r")) {
                     throw new AgentUnavailableException("Claude attachment name or path contains a line break");
                 }
-                attachments.add(new AgentAttachment(attachment.name(), attachment.mediaType(), path));
+                attachments.add(new AgentAttachment(attachment.name(), mediaType, path));
             }
             return attachments.build();
         }
@@ -1613,12 +1625,34 @@ public final class ClaudeCliDriver
         }
     }
 
+    private static boolean isImage(AgentAttachment attachment)
+    {
+        return IMAGE_TYPES.contains(attachment.mediaType());
+    }
+
+    /** What Claude opens with its Read tool. Images go in the message itself, which also reaches a session without tools. */
+    private static List<AgentAttachment> files(List<AgentAttachment> attachments)
+    {
+        return attachments.stream().filter(attachment -> !isImage(attachment)).collect(toImmutableList());
+    }
+
+    private static byte[] bytes(AgentAttachment image)
+    {
+        try {
+            return Files.readAllBytes(image.path());
+        }
+        catch (IOException e) {
+            throw new AgentUnavailableException("Cannot read Claude attachment", e);
+        }
+    }
+
     private static String prompt(String message, List<AgentAttachment> attachments)
     {
         StringBuilder prompt = new StringBuilder(message);
-        if (!attachments.isEmpty()) {
+        List<AgentAttachment> files = files(attachments);
+        if (!files.isEmpty()) {
             prompt.append("\n\nRead-only attachment files:\n");
-            attachments.forEach(attachment -> prompt.append("- ")
+            files.forEach(attachment -> prompt.append("- ")
                     .append(attachment.name())
                     .append(": ")
                     .append(attachment.path())
