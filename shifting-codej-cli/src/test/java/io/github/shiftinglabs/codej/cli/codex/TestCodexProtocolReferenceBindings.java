@@ -40,7 +40,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class TestCodexProtocolReferenceBindings
 {
-    private static final String REFERENCE_BINDINGS = "/io/github/shiftinglabs/codej/cli/codex/app-server-v0.179.0-bindings.json";
+    private static final String REFERENCE_BINDINGS = "/io/github/shiftinglabs/codej/cli/codex/app-server-v0.180.0-bindings.json";
     private static final ImmutableSet<String> UNBOUND_RECORDS = ImmutableSet.of(
             "UnknownNotification",
             "UnknownParams",
@@ -59,7 +59,7 @@ class TestCodexProtocolReferenceBindings
     {
         JsonNode reference = referenceBindings();
         assertThat(reference.path("formatVersion").asInt()).isOne();
-        assertThat(reference.path("codexVersion").asText()).isEqualTo("0.179.0");
+        assertThat(reference.path("codexVersion").asText()).isEqualTo("0.180.0");
 
         ImmutableSet<String> protocolRecords = Arrays.stream(CodexProtocol.class.getDeclaredClasses())
                 .filter(Class::isRecord)
