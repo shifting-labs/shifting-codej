@@ -59,7 +59,8 @@ final class ClaudeSandboxSettings
         List<String> denyRead = scope.deniedReads(environment);
         // git, gh and ssh read their own login files, so the sandbox may let them; the agent's Read tool never needs to.
         ImmutableSet.Builder<String> deny = ImmutableSet.<String>builder().addAll(CREDENTIAL_FILE_READS);
-        denyRead.forEach(path -> deny.add("Read(" + path + ")", "Read(" + path + "/**)"));
+        // Claude takes a rule's path with one slash as relative to its settings; two make it absolute. Its sandbox takes plain paths.
+        denyRead.stream().map(path -> path.startsWith("/") ? "/" + path : path).forEach(path -> deny.add("Read(" + path + ")", "Read(" + path + "/**)"));
         scope.deniedCommands().forEach(command -> deny.add("Bash(" + command + ")", "Bash(" + command + ":*)"));
         // A deny rule outranks every allow, so no permission mode can let a denied tool run.
         mcpServers.forEach(server -> server.deniedTools().forEach(tool -> deny.add("mcp__" + server.name() + "__" + tool)));

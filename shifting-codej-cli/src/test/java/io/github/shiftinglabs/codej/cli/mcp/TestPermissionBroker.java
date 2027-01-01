@@ -1131,6 +1131,8 @@ class TestPermissionBroker
                                 else {
                                     assertThat(denied).contains("Bash(gh:*)");
                                     assertThat(settings.at("/sandbox/filesystem/denyRead").toString()).contains(ghConfig, xdgConfig + "/gh");
+                                    // With one slash Claude's own Read, Grep and Glob would take the path as relative and open it.
+                                    assertThat(denied).contains("Read(/" + ghConfig + "/**)", "Read(/" + xdgConfig + "/gh/**)");
                                 }
                             }
                             previous.ifPresent(prior -> assertThat(settings).isEqualTo(prior));
