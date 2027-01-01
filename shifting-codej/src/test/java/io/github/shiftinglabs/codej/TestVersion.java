@@ -21,7 +21,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 final class TestVersion
 {
-    /** A release is the Codex release it runs, then its own number: 0.179.0-1, 0.179.0-2, 0.179.0-1-rc1. */
+    /** A release is the Codex release it runs, then its own number: 0.180.0-1, 0.180.0-2, 0.180.0-1-rc1. */
     @Test
     void theVersionStartsWithTheCodexReleaseItRuns()
     {

@@ -19,21 +19,21 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const contract = {
-  version: "0.179.0",
+  version: "0.180.0",
   schemaCommand:
     "codex app-server generate-json-schema --experimental --out <temporary-directory>",
   experimentalBundleSha256:
-    "895d72fb172077ddbc34df6d64b662844b59ca22e1e7440978e83d53958cbf5b",
+    "361f85af12e3e9bc0f4246f1cc59ce05f2fad11f6b37f0c232eeb77f485ca4a0",
   experimentalV2BundleSha256:
-    "2773388af67c0cf1ef643ea789b4358e614e7b3ed51712c1561ad03d1022590f",
+    "76a81ac2946adc6f39acb42473766bb0e76259750551fd9533421df49c7812ba",
   stableBundleSha256:
-    "bf079d645b8caa20fcecc7ba21bb3699b7522e1c4d814016744014193728f46d",
+    "71641d03f8c648d0138a37f45dd4874ca2949c9c5afa607e83b0f916966b49fd",
   stableV2BundleSha256:
-    "9d6e129226b769314b881529e52056686d6072a0d2addd9be269912f09e3a67c",
+    "68b720a428fddd590266098214a1c7708ffdab8c9ca26e57c4af2e118e03ad57",
 };
 
 const referenceBindingsPath = fileURLToPath(new URL(
-  "../shifting-codej-cli/src/test/resources/io/github/shiftinglabs/codej/cli/codex/app-server-v0.179.0-bindings.json",
+  "../shifting-codej-cli/src/test/resources/io/github/shiftinglabs/codej/cli/codex/app-server-v0.180.0-bindings.json",
   import.meta.url,
 ));
 
@@ -1121,7 +1121,7 @@ function checkSchema(directory, experimental) {
   requireFields(threadResume, ["threadId"]);
 
   const configReadParams = readJson(join(directory, "v2", "ConfigReadParams.json"));
-  requireExactObjectShape(configReadParams, ["cwd", "includeLayers"], []);
+  requireExactObjectShape(configReadParams, ["cwd", "excludeOrigins", "includeLayers"], []);
   const configReadResponse = readJson(join(directory, "v2", "ConfigReadResponse.json"));
   requireExactObjectShape(configReadResponse, ["config", "layers", "origins"], [
     "config",
